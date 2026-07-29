@@ -54,7 +54,7 @@ public class DepixService(
     /// <summary>Minimum checkout amount in cents accepted by the DePix API.</summary>
     public const int MinAmountCents = 500;
     /// <summary>Maximum checkout amount in cents accepted by the DePix API.</summary>
-    public const int MaxAmountCents = 300_000;
+    public const int MaxAmountCents = 600_000;
     /// <summary>Minimum checkout amount in BRL.</summary>
     public const decimal MinAmountBrl = MinAmountCents / 100m;
     /// <summary>Maximum checkout amount in BRL.</summary>

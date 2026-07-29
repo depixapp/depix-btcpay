@@ -2,7 +2,7 @@
 
 Accept **Pix** payments in your BTCPay Server store and receive funds in **DePix** -- a BRL stablecoin on the Liquid Network (1 DEPIX = 1 BRL). Customers pay with any Brazilian bank app; you receive DePix in your Liquid wallet with no chargebacks.
 
-Pix payment amounts range from **R$ 5.00 to R$ 3,000.00** per transaction.
+Pix payment amounts range from **R$ 5.00 to R$ 6,000.00** per transaction.
 
 ## How it works
 
