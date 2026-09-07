@@ -26,6 +26,13 @@ public class PixServerSettingsController(
 
         var webhookUrl = Utils.BuildWebhookUrl(Request);
 
+        // Settings saved by an older version carry no base URL; pin it on this admin visit.
+        if (!string.IsNullOrEmpty(cfg.EncryptedApiKey) && string.IsNullOrEmpty(cfg.WebhookBaseUrl))
+        {
+            cfg.WebhookBaseUrl = Utils.PublicBaseUrl(Request);
+            await settingsRepository.UpdateSetting(cfg);
+        }
+
         var maskedApiKey = "";
         if (!string.IsNullOrEmpty(cfg.EncryptedApiKey))
         {
@@ -99,6 +106,7 @@ public class PixServerSettingsController(
             return RedirectToAction(nameof(PixServerSettings));
         }
 
+        cfg.WebhookBaseUrl = Utils.PublicBaseUrl(Request);
         await settingsRepository.UpdateSetting(cfg);
 
         TempData[WellKnownTempData.SuccessMessage] = "DePix server configuration applied";

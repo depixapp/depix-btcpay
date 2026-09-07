@@ -33,7 +33,8 @@ public class PixCheckoutModelExtension : ICheckoutModelExtension
             // Lets the payer see which document the QR was issued for, and lets the page
             // refresh itself the moment the QR expires.
             context.Model.AdditionalData["pixPayerMasked"] = JToken.FromObject(details?["payerTaxNumberMasked"]?.ToString() ?? "");
-            context.Model.AdditionalData["pixExpiresAt"] = JToken.FromObject(details?["expiresAt"]?.ToString() ?? "");
+            if (!PixActivationService.IsPaid(details?["status"]?.ToString()))
+                context.Model.AdditionalData["pixExpiresAt"] = JToken.FromObject(details?["expiresAt"]?.ToString() ?? "");
         }
 
         var isTestMode = details?["isTestMode"]?.Value<bool>() == true;

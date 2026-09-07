@@ -30,6 +30,10 @@ POST /api/v1/stores/{storeId}/invoices
 
 An invalid document in the metadata is ignored (the reason is written to the invoice logs) and the customer is asked on the checkout page instead.
 
+### Upgrading from 1.3.x
+
+Open **Wallets > Pix > Settings** once (or **Server Settings > Pix** if you use the server-level configuration). The plugin records your public URL there and uses it for webhook callbacks from then on, instead of the URL of whichever request created the invoice.
+
 ## Requirements
 
 - BTCPay Server >= 2.3.7

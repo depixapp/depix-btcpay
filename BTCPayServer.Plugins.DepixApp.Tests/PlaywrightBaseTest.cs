@@ -74,7 +74,8 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
     }
 
     protected async Task SeedValidStorePixConfigAsync(
-        bool isEnabled = false)
+        bool isEnabled = false,
+        string? webhookBaseUrl = null)
     {
         var storeId = Tester.StoreId ?? throw new InvalidOperationException("Create a store before seeding Pix configuration.");
         var storeRepository = Server.PayTester.GetService<StoreRepository>();
@@ -87,6 +88,8 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
             ["encryptedWebhookSecret"] = ProtectSecret("whsec_fixture_secret_value"),
             ["isEnabled"] = isEnabled
         };
+        if (webhookBaseUrl is not null)
+            config["webhookBaseUrl"] = webhookBaseUrl;
 
         store.SetPaymentMethodConfig(PixPaymentMethodId, config);
 

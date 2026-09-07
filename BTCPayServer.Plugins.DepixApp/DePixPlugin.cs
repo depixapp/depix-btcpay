@@ -26,6 +26,7 @@ public class DePixPlugin : BaseBTCPayServerPlugin
     {
         var plugins = (PluginServiceCollection)services;
 
+        plugins.AddSingleton<KeyedLock>();
         plugins.AddSingleton<DepixService>();
         plugins.AddSingleton<PixActivationService>();
         plugins.AddSingleton<ISecretProtector, SecretProtector>();

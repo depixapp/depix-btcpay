@@ -34,6 +34,7 @@ public class PixActivationService(
     DepixService depixService,
     ISecretProtector secretProtector,
     EventAggregator events,
+    KeyedLock invoiceLocks,
     ILogger<PixActivationService> logger)
 {
     /// <summary>Bounds the DePix API accepts for <c>expires_in</c> on the Pix rail.</summary>
@@ -41,8 +42,9 @@ public class PixActivationService(
     public const int MaxExpiresInSeconds = 1200;
 
     /// <summary>
-    /// How many QRs one invoice may get. A payer correcting a mistyped document needs two or
-    /// three; the cap keeps anyone holding the invoice link from churning QRs upstream.
+    /// How many QRs one invoice may get issued upstream. A payer correcting a mistyped
+    /// document needs two or three. Only issued QRs count: calls the API refuses cost it
+    /// nothing and are bounded by the endpoint's rate limit instead.
     /// </summary>
     public const int MaxCheckoutsPerInvoice = 5;
 
@@ -52,9 +54,6 @@ public class PixActivationService(
     {
         public static Outcome Ok() => new(200, null);
     }
-
-    // A double click, or two tabs, must not produce two QRs for the same invoice.
-    private readonly KeyedLock _invoiceLocks = new();
 
     public static int ClampExpiresIn(TimeSpan remaining)
         => Math.Clamp((int)remaining.TotalSeconds, MinExpiresInSeconds, MaxExpiresInSeconds);
@@ -140,7 +139,9 @@ public class PixActivationService(
         if (!taxNumber.Valid)
             return new Outcome(400, taxNumber.Error);
 
-        using var _ = await _invoiceLocks.LockAsync(invoiceId, ct);
+        // A double click, or two tabs, must not produce two QRs for the same invoice; the
+        // webhook processor takes the same lock so neither overwrites the other's prompt.
+        using var _ = await invoiceLocks.LockAsync(invoiceId, ct);
         return await ActivateLockedAsync(invoiceId, taxNumber.Normalized, ct);
     }
 
@@ -166,6 +167,7 @@ public class PixActivationService(
         var fingerprint = TaxNumber.Fingerprint(taxNumber);
         if (HasLiveCheckout(details, DateTimeOffset.UtcNow))
         {
+            // No fingerprint means a QR from before documents were recorded: keep it.
             if (IsPaid(details.Status) || details.PayerTaxNumberHash is null || details.PayerTaxNumberHash == fingerprint)
                 return Outcome.Ok();
             // Different document: the current QR is unpayable for this payer, replace it below.
@@ -173,14 +175,6 @@ public class PixActivationService(
 
         if (details.CheckoutAttempts >= MaxCheckoutsPerInvoice)
             return new Outcome(409, "Esta fatura já gerou o máximo de QR Codes Pix. Peça uma nova cobrança ao vendedor.");
-
-        // Captured from the merchant's own request at invoice creation; never from the
-        // anonymous request reaching this service.
-        if (string.IsNullOrEmpty(details.CallbackUrl))
-        {
-            logger.LogWarning("DePix: invoice {InvoiceId} has a Pix prompt without a callback URL; cannot create a checkout", invoiceId);
-            return new Outcome(503, GenericPayerError);
-        }
 
         var store = await storeRepository.FindStore(invoice.StoreId);
         if (store is null)
@@ -191,6 +185,15 @@ public class PixActivationService(
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             logger.LogWarning("DePix: Pix requested for invoice {InvoiceId} but store {StoreId} has no API key configured", invoiceId, store.Id);
+            return new Outcome(503, GenericPayerError);
+        }
+
+        // Never from the anonymous request reaching this service: the base URL the merchant
+        // pinned in the settings, else the one recorded when the invoice was created.
+        var callbackUrl = DepixService.ResolveCallbackUrl(effectiveConfig, store.Id) ?? details.CallbackUrl;
+        if (string.IsNullOrEmpty(callbackUrl))
+        {
+            logger.LogWarning("DePix: invoice {InvoiceId} has no webhook URL (open the Pix settings once to pin it); cannot create a checkout", invoiceId);
             return new Outcome(503, GenericPayerError);
         }
 
@@ -205,7 +208,7 @@ public class PixActivationService(
         var request = new DepixCheckoutRequest(
             amountInCents,
             $"BTCPay Invoice {invoice.Id}",
-            details.CallbackUrl,
+            callbackUrl,
             taxNumber,
             ClampExpiresIn(remaining));
 
@@ -239,7 +242,12 @@ public class PixActivationService(
             return new Outcome(404, "Pagamento por Pix não está disponível para esta fatura.");
         if (IsPaid(freshDetails.Status))
         {
-            logs.Write($"PIX: checkout {checkout.Id} discarded, the invoice was paid while it was being created", InvoiceEventData.EventSeverity.Warning);
+            // Not shown, but still remembered: a payment on it would find the invoice.
+            freshDetails.PreviousCheckoutIds ??= new System.Collections.Generic.List<string>();
+            freshDetails.PreviousCheckoutIds.Add(checkout.Id);
+            freshPrompt.Details = JToken.FromObject(freshDetails, handler.Serializer);
+            await invoiceRepository.UpdatePrompt(invoice.Id, freshPrompt);
+            logs.Write($"PIX: checkout {checkout.Id} set aside, the invoice was paid while it was being created", InvoiceEventData.EventSeverity.Warning);
             await invoiceRepository.AddInvoiceLogs(invoice.Id, logs);
             return Outcome.Ok();
         }

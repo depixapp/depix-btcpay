@@ -89,10 +89,15 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException(
                 $"Amount R$ {amountInBrl:F2} exceeds the Pix maximum of R$ {DepixService.MaxAmountBrl:F2}");
 
+        // A Pix QR lives at least 5 minutes, so an invoice that expires sooner cannot be paid
+        // by Pix without the money arriving on an expired invoice.
+        if (context.InvoiceEntity.ExpirationTime - DateTimeOffset.UtcNow < TimeSpan.FromSeconds(PixActivationService.MinExpiresInSeconds))
+            throw new PaymentMethodUnavailableException(
+                $"Invoice expiry is shorter than the Pix minimum of {PixActivationService.MinExpiresInSeconds / 60} minutes");
+
         // The address is only recorded (funds settle to the merchant's DePix App account), but
         // reserving it here keeps a missing Liquid wallet surfacing at invoice creation as
-        // "method unavailable" rather than as a failure in front of the payer. Every invoice
-        // offering Pix reserved one before this change too.
+        // "method unavailable" rather than as a failure in front of the payer.
         string address;
         try
         {
@@ -103,14 +108,23 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException($"DePix Liquid wallet not configured: {ex.Message}");
         }
 
+        // The settlement webhook must go where the merchant registered it, so the URL comes
+        // from the base pinned in the Pix settings. Only settings saved by an older version
+        // lack it; then the request creating the invoice is the best available source.
+        var callbackUrl = DepixService.ResolveCallbackUrl(effectiveConfig, store.Id);
+        if (callbackUrl is null)
+        {
+            callbackUrl = BuildCallbackUrl(store.Id);
+            context.Logs.Write(
+                "Webhook URL taken from the request creating this invoice; open the Pix settings once so the plugin pins your public URL.",
+                InvoiceEventData.EventSeverity.Warning);
+        }
+
         var details = new DePixPaymentMethodDetails
         {
             DepixAddress = address,
             IsTestMode = apiKey.StartsWith("sk_test_", StringComparison.Ordinal),
-            // Captured now, from the merchant's own request: the checkout is usually created
-            // later from the payer's anonymous request, whose host must not decide where the
-            // settlement webhook goes.
-            CallbackUrl = BuildCallbackUrl(store.Id)
+            CallbackUrl = callbackUrl
         };
 
         var taxNumber = PayerTaxNumberFromMetadata(context.InvoiceEntity.Metadata, out var metadataError);
@@ -124,7 +138,7 @@ public class PixPaymentMethodHandler(
             var request = new DepixCheckoutRequest(
                 amountInCents,
                 $"BTCPay Invoice {context.InvoiceEntity.Id}",
-                details.CallbackUrl,
+                callbackUrl,
                 taxNumber,
                 PixActivationService.ClampExpiresIn(context.InvoiceEntity.ExpirationTime - DateTimeOffset.UtcNow));
             try
