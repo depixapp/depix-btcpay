@@ -203,12 +203,15 @@ public class PixActivationService(
         }
         catch (DepixApiException ex)
         {
-            logs.Write($"PIX: DePix API refused the checkout (HTTP {ex.StatusCode}: {Truncate(ex.Body, 300)})", InvoiceEventData.EventSeverity.Error);
+            var detail = $"DePix API refused the checkout (HTTP {ex.StatusCode}: {Truncate(ex.Body, 300)})";
+            logger.LogWarning("DePix: invoice {InvoiceId}: {Detail}", invoice.Id, detail);
+            logs.Write($"PIX: {detail}", InvoiceEventData.EventSeverity.Error);
             await invoiceRepository.AddInvoiceLogs(invoice.Id, logs);
             return new Outcome(ex.StatusCode is 400 or 429 ? ex.StatusCode : 502, PayerFacingMessage(ex));
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
+            logger.LogWarning(ex, "DePix: invoice {InvoiceId}: DePix API unreachable", invoice.Id);
             logs.Write($"PIX: DePix API unreachable ({ex.Message})", InvoiceEventData.EventSeverity.Error);
             await invoiceRepository.AddInvoiceLogs(invoice.Id, logs);
             return new Outcome(503, GenericPayerError);
