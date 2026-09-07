@@ -148,7 +148,7 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         // A fresh document each run keeps the API's per-payer velocity limit out of the way.
         var cpf = RandomCpf();
         var (status, body) = await PostPayerAsync(invoiceId, cpf);
-        Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}");
+        Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
 
         var prompt = await GetPixPromptAsync(invoiceId);
         var checkoutId = prompt.Details?["checkoutId"]?.ToString();
@@ -196,6 +196,14 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         try { body = JsonNode.Parse(text) ?? new JsonObject(); }
         catch (JsonException) { body = new JsonObject { ["raw"] = text }; }
         return (response.StatusCode, body);
+    }
+
+    // The payer endpoint only tells the customer a generic message; the API's answer is in the invoice logs.
+    private async Task<string> InvoiceLogsAsync(string invoiceId)
+    {
+        var invoiceRepo = Server.PayTester.GetService<InvoiceRepository>();
+        var logs = await invoiceRepo.GetInvoiceLogs(invoiceId);
+        return string.Join("\n", logs.Select(l => $"{l.Timestamp:O} {l.Severity} {l.Message}"));
     }
 
     private async Task<PaymentPrompt> GetPixPromptAsync(string invoiceId)
