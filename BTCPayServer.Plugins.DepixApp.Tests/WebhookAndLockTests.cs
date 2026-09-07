@@ -65,6 +65,24 @@ public class SupersededCheckoutWebhookTests
     }
 }
 
+public class WebhookStatusOrderingTests
+{
+    [Theory]
+    [InlineData("processing", "pending", "processing")]
+    [InlineData("processing", "expired", "processing")]
+    [InlineData("approved", "pending", "approved")]
+    [InlineData("completed", "expired", "completed")]
+    [InlineData("processing", "completed", "completed")]
+    [InlineData("processing", "cancelled", "cancelled")]
+    [InlineData("pending", "expired", "expired")]
+    [InlineData(null, "processing", "processing")]
+    [InlineData("processing", null, "processing")]
+    public void Late_pending_or_expired_never_erase_a_recorded_payment(string? current, string? incoming, string? expected)
+    {
+        Assert.Equal(expected, DepixService.NextStatus(current, incoming));
+    }
+}
+
 public class PublicBaseUrlTests
 {
     [Theory]
@@ -72,6 +90,9 @@ public class PublicBaseUrlTests
     [InlineData("https://btcpay.example/")]
     [InlineData("https://shop.btcpay.example.com/btcpay")]
     [InlineData("https://203.0.113.10")]
+    [InlineData("https://BTCPAY.EXAMPLE:8443/")]
+    [InlineData("https://[2001:db8::10]")]
+    [InlineData("https://loja.exemplo.com.br.")]
     public void Public_https_addresses_can_be_pinned(string baseUrl)
     {
         Assert.True(Utils.IsPublicBaseUrl(baseUrl));
@@ -90,6 +111,13 @@ public class PublicBaseUrlTests
     [InlineData("https://btcpay.lan")]
     [InlineData("https://abcdefghijklmnop.onion")]
     [InlineData("https://btcpay.home.arpa")]
+    [InlineData("https://100.64.1.5")]
+    [InlineData("https://100.100.100.100")]
+    [InlineData("https://224.0.0.1")]
+    [InlineData("https://255.255.255.255")]
+    [InlineData("https://0.0.0.0")]
+    [InlineData("https://[::]")]
+    [InlineData("https://[::ffff:10.0.0.5]")]
     [InlineData("")]
     [InlineData(null)]
     [InlineData("not a url")]

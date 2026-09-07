@@ -40,18 +40,21 @@ public static class Utils
 
     private static bool IsPrivateOrLocal(System.Net.IPAddress ip)
     {
-        if (System.Net.IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6SiteLocal)
+        if (System.Net.IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6SiteLocal
+            || ip.IsIPv6Multicast || ip.Equals(System.Net.IPAddress.IPv6Any))
             return true;
         if (ip.IsIPv4MappedToIPv6)
             ip = ip.MapToIPv4();
         if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
             return false;
         var b = ip.GetAddressBytes();
-        return b[0] == 10
+        return b[0] == 0
+            || b[0] == 10
+            || (b[0] == 100 && b[1] >= 64 && b[1] <= 127)   // carrier-grade NAT, also Tailscale
             || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
             || (b[0] == 192 && b[1] == 168)
             || (b[0] == 169 && b[1] == 254)
-            || b[0] == 0;
+            || b[0] >= 224;                                  // multicast and reserved
     }
 
     public static string BuildWebhookUrl(HttpRequest req, string? storeId = null)
