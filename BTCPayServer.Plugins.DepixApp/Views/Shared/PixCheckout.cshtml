@@ -1,47 +1,73 @@
 <template id="PixCheckout">
     <div class="payment-box text-center">
-        <div v-if="model.invoiceBitcoinUrlQR" class="qr-container mx-auto my-3">
-            <qrcode :value="model.invoiceBitcoinUrlQR" tag="div" :options="qrOptions" />
-        </div>
-        <p class="mb-3">Para fazer o pagamento, aponte a câmera para o QR Code ou copie o PIX Copia e Cola</p>
+        <div v-if="model.invoiceBitcoinUrl">
+            <div class="qr-container mx-auto my-3">
+                <qrcode :value="model.invoiceBitcoinUrl" tag="div" :options="qrOptions" />
+            </div>
+            <p class="mb-3">Para fazer o pagamento, aponte a câmera para o QR Code ou copie o PIX Copia e Cola</p>
 
-        <div class="input-group mb-3">
-            <label class="form-label text-uppercase text-muted small fw-semibold">
-                PIX Copia e Cola
-            </label>
-            <span
-                class="truncate-center-truncated me-3"
-                :title="model.invoiceBitcoinUrl"
-                data-bs-toggle="tooltip">
-                <span class="truncate-center-start">
-                    {{ model.invoiceBitcoinUrl.substring(0, 22) }}
+            <div class="input-group mb-3">
+                <label class="form-label text-uppercase text-muted small fw-semibold">
+                    PIX Copia e Cola
+                </label>
+                <span
+                    class="truncate-center-truncated me-3"
+                    :title="model.invoiceBitcoinUrl"
+                    data-bs-toggle="tooltip">
+                    <span class="truncate-center-start">
+                        {{ model.invoiceBitcoinUrl.substring(0, 22) }}
+                    </span>
+                    <span class="truncate-center-end">
+                        {{ model.invoiceBitcoinUrl.slice(-12) }}
+                    </span>
                 </span>
-                <span class="truncate-center-end">
-                    {{ model.invoiceBitcoinUrl.slice(-12) }}
-                </span>
-            </span>
-            <button type="button"
-                    class="btn btn-link d-flex p-0 clipboard-button text-body-secondary"
-                    :data-clipboard="model.invoiceBitcoinUrl"
-                    title="Copy">
-                <svg width="18" height="18" aria-hidden="true" fill="currentColor">
-                    <use href="/img/icon-sprite.svg#actions-copy"></use>
-                </svg>
-                <span class="visually-hidden">Copiar</span>
-            </button>
+                <button type="button"
+                        class="btn btn-link d-flex p-0 clipboard-button text-body-secondary"
+                        :data-clipboard="model.invoiceBitcoinUrl"
+                        title="Copy">
+                    <svg width="18" height="18" aria-hidden="true" fill="currentColor">
+                        <use href="/img/icon-sprite.svg#actions-copy"></use>
+                    </svg>
+                    <span class="visually-hidden">Copiar</span>
+                </button>
+            </div>
+
+            <div v-if="model.simulateUrl" class="mt-3">
+                <button
+                    type="button"
+                    class="btn btn-warning w-100"
+                    :disabled="simulating"
+                    v-on:click="simulate">
+                    <span v-if="simulating">Aguardando processamento do pagamento<span class="dots"></span></span>
+                    <span v-else>Simular pagamento (sandbox)</span>
+                </button>
+                <p v-if="simulateError" class="text-danger mt-2 small">{{ simulateError }}</p>
+            </div>
         </div>
 
-        <div v-if="model.simulateUrl" class="mt-3">
-            <button
-                type="button"
-                class="btn btn-warning w-100"
-                :disabled="simulating"
-                v-on:click="simulate">
-                <span v-if="simulating">Aguardando processamento do pagamento<span class="dots"></span></span>
-                <span v-else>Simular pagamento (sandbox)</span>
+        <form v-else id="pix-payer-form" class="text-start my-3" v-on:submit.prevent="identify">
+            <p class="mb-3">
+                Para gerar o QR Code Pix, informe o CPF ou CNPJ de quem vai pagar.
+                O QR Code fica vinculado a esse documento e o pagamento precisa sair de uma conta com o mesmo CPF ou CNPJ.
+            </p>
+            <label for="pix-tax-number" class="form-label text-uppercase text-muted small fw-semibold">CPF ou CNPJ do pagador</label>
+            <input id="pix-tax-number"
+                   type="text"
+                   class="form-control"
+                   inputmode="text"
+                   autocomplete="off"
+                   placeholder="000.000.000-00"
+                   v-model="taxNumber"
+                   :disabled="identifying" />
+            <p v-if="identifyError" id="pix-tax-number-error" class="text-danger mt-2 small mb-0">{{ identifyError }}</p>
+            <button id="pix-generate-qr"
+                    type="submit"
+                    class="btn btn-primary w-100 mt-3"
+                    :disabled="identifying">
+                <span v-if="identifying">Gerando QR Code<span class="dots"></span></span>
+                <span v-else>Gerar QR Code Pix</span>
             </button>
-            <p v-if="simulateError" class="text-danger mt-2 small">{{ simulateError }}</p>
-        </div>
+        </form>
     </div>
 </template>
 
@@ -66,9 +92,44 @@
             qrcode: VueQrcode
         },
         data: function () {
-            return { simulating: false, simulateError: null };
+            return {
+                simulating: false,
+                simulateError: null,
+                taxNumber: "",
+                identifying: false,
+                identifyError: null
+            };
         },
         methods: {
+            identify: function () {
+                var self = this;
+                self.identifying = true;
+                self.identifyError = null;
+                fetch(self.model.pixPayerUrl, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ taxNumber: self.taxNumber })
+                })
+                    .then(function (res) {
+                        return res.json()
+                            .catch(function () { return {}; })
+                            .then(function (body) { return { ok: res.ok, body: body }; });
+                    })
+                    .then(function (result) {
+                        if (!result.ok) {
+                            self.identifyError = result.body.message || "Não foi possível gerar o QR Code Pix. Tente novamente.";
+                            return;
+                        }
+                        // The websocket also triggers this; calling it here shows the QR without waiting.
+                        return self.$root.fetchData();
+                    })
+                    .catch(function () {
+                        self.identifyError = "Falha de conexão. Tente novamente.";
+                    })
+                    .then(function () {
+                        self.identifying = false;
+                    });
+            },
             simulate: function () {
                 this.simulating = true;
                 this.simulateError = null;

@@ -30,7 +30,7 @@ All new code must be written in English — variable names, function names, comm
 
 ### DePix API integration
 
-- `POST /api/checkouts` — create a Pix checkout (amount, description, callback_url)
+- `POST /api/checkouts` — create a Pix checkout (amount, description, callback_url, payer_tax_number, expires_in). The payer's CPF/CNPJ is mandatory on the Pix rail: the QR is issued in the payer's name.
 - `GET /api/me` — validate API key (returns merchant info)
 - Webhooks: HMAC-SHA256 signed via `X-DePix-Signature: t={timestamp},v1={hmac}`
 
@@ -48,6 +48,7 @@ BTCPayServer.Plugins.DepixApp/
 ├── Controllers/
 │   ├── PixController.cs                    # Store settings + transactions UI
 │   ├── PixServerSettingsController.cs      # Server-level settings UI
+│   ├── PixPayerController.cs               # Anonymous POST /depix/invoices/{id}/payer — checkout page sends the payer's CPF/CNPJ
 │   └── DepixWebhookController.cs           # Webhook endpoints (HMAC validation, payload dispatch)
 ├── PaymentHandlers/
 │   ├── PixPaymentMethodHandler.cs          # IPaymentMethodHandler — creates checkouts, records payments
@@ -56,6 +57,8 @@ BTCPayServer.Plugins.DepixApp/
 │   └── PixTransactionLinkProvider.cs       # Transaction link formatting
 ├── Services/
 │   ├── DepixService.cs                     # Core service — API calls, webhook processing, config resolution
+│   ├── PixActivationService.cs             # Creates the Pix checkout once the payer's CPF/CNPJ is known (idempotent per invoice)
+│   ├── TaxNumber.cs                        # CPF/CNPJ validation (same rules as the API, incl. alphanumeric CNPJ)
 │   ├── Utils.cs                            # HMAC-SHA256 validation, webhook URL builder
 │   ├── ISecretProtector.cs                 # Interface for encrypt/decrypt secrets
 │   └── SecretProtector.cs                  # Data Protection API implementation
@@ -78,6 +81,8 @@ BTCPayServer.Plugins.DepixApp/
 BTCPayServer.Plugins.DepixApp.Tests/
 ├── PlaywrightBaseTest.cs                   # Base class — server setup, config seeding, navigation helpers
 ├── PixSettingsTests.cs                     # Store settings UI tests
+├── PixPayerEndpointTests.cs                # Payer endpoint + checkout form + webhook-by-previous-id (prompt injected via SQL)
+├── TaxNumberTests.cs / PixActivationTests.cs  # Pure unit tests (no BTCPay host)
 ├── PixServerSettingsTests.cs               # Server settings UI tests
 ├── DepixPlaywrightTester.cs                # Playwright browser context wrapper
 └── SharedPluginTestFixture.cs              # Shared test fixture (single server instance)
@@ -89,13 +94,16 @@ submodules/btcpayserver/                    # BTCPay Server (git submodule, pinn
 
 ### Payment flow
 
-1. Customer creates invoice in BTCPay
-2. `PixPaymentMethodHandler.ConfigurePrompt` calls `POST /api/checkouts` to create a Pix checkout
-3. Checkout page shows QR code (generated client-side from `pix_payload`) and copy-paste field
-4. Customer pays via Pix
-5. DePix API sends webhook to `/depix/webhooks/deposit/{storeId}`
-6. `DepixWebhookController` validates HMAC-SHA256 signature, dispatches to `DepixService.ProcessWebhookAsync`
-7. On `Completed` status: records payment on the invoice, settles to DePix wallet
+1. Invoice is created in BTCPay
+2. `PixPaymentMethodHandler.ConfigurePrompt` reserves the Liquid address and stores an empty Pix prompt (no QR yet). If the invoice metadata carries `buyerTaxNumber` (or `payer_tax_number`) and it is a valid CPF/CNPJ, it calls `POST /api/checkouts` right away; a failure there only logs and falls back to step 3.
+3. Checkout page (`PixCheckout.cshtml`) shows a CPF/CNPJ form while the prompt has no `pixPayload`. The form posts to `POST /depix/invoices/{invoiceId}/payer`; `PixActivationService` validates the document, calls `POST /api/checkouts` with `payer_tax_number` and `expires_in` clamped to the invoice's remaining time (300–1200s), stores the QR on the prompt (`UpdatePrompt`) and publishes `InvoiceNewPaymentDetailsEvent` so the page reloads. Idempotent while the current QR is valid; an expired QR is replaced and its id kept in `previousCheckoutIds` so its webhooks still match.
+4. Checkout page shows QR code (generated client-side from `pixPayload`) and copy-paste field
+5. Customer pays via Pix from an account under the informed CPF/CNPJ
+6. DePix API sends webhook to `/depix/webhooks/deposit/{storeId}`
+7. `DepixWebhookController` validates HMAC-SHA256 signature, dispatches to `DepixService.ProcessWebhookAsync` (invoice looked up by `checkoutId` or `previousCheckoutIds`)
+8. On `Completed` status: records payment on the invoice, settles to DePix wallet
+
+Payer-facing messages from the activation endpoint are in Portuguese; only errors about the payer's own document (`validation_error` on `payer_tax_number`, `payer_velocity_limit`) are relayed from the API, everything else gets a generic message and the detail goes to the invoice logs.
 
 ### Webhook HMAC validation (`Utils.ValidateHmacSignature`)
 
@@ -119,7 +127,7 @@ dotnet build BTCPayServer.Plugins.DepixApp/                       # Build plugin
 dotnet test BTCPayServer.Plugins.DepixApp.Tests/ --filter "Category=PlaywrightUITest"  # Run Playwright tests
 ```
 
-Note: `dotnet` is not installed on the local dev machine. Use CI (GitHub Actions) for build verification, or install .NET 10.0 SDK locally.
+Note: `dotnet` is installed user-local at `~/.dotnet` (via the official `dotnet-install.sh`, no sudo) — export `PATH=$HOME/.dotnet:$PATH`. Pure unit tests run with `dotnet test --filter "FullyQualifiedName~TaxNumberTests|FullyQualifiedName~PixActivationTests"`. The Playwright tests need `docker compose -f submodules/btcpayserver/BTCPayServer.Tests/docker-compose.yml up -d postgres nbxplorer` (the full `dev` service also pulls lightning nodes, tor and sshd, which these tests do not use).
 
 ## Releasing a new version
 
