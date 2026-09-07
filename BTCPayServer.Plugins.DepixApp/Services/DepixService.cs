@@ -212,10 +212,24 @@ public class DepixService(
     {
         var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
         var client = httpClientFactory.CreateClient();
-        client.BaseAddress = new Uri("https://depix-backend.vercel.app/api/");
+        client.BaseAddress = new Uri(ApiBaseUrl());
         client.Timeout = TimeSpan.FromSeconds(15);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         return client;
+    }
+
+    public const string DefaultApiBaseUrl = "https://depix-backend.vercel.app/api/";
+
+    /// <summary>
+    /// The DePix API this server talks to. The DEPIX_API_BASE_URL environment variable
+    /// points a BTCPay instance at a staging or stub API; unset means production.
+    /// </summary>
+    public static string ApiBaseUrl()
+    {
+        var configured = Environment.GetEnvironmentVariable("DEPIX_API_BASE_URL");
+        if (string.IsNullOrWhiteSpace(configured))
+            return DefaultApiBaseUrl;
+        return configured.EndsWith('/') ? configured : configured + "/";
     }
 
     /// <summary>

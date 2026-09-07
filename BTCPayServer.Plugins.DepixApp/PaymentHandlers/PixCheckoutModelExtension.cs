@@ -28,6 +28,13 @@ public class PixCheckoutModelExtension : ICheckoutModelExtension
         context.Model.CelebratePayment = true;
         context.Model.AdditionalData["pixPayerUrl"] =
             JToken.FromObject($"{context.Model.RootPath}depix/invoices/{context.InvoiceEntity.Id}/payer");
+        if (pixPayload is not null)
+        {
+            // Lets the payer see which document the QR was issued for, and lets the page
+            // refresh itself the moment the QR expires.
+            context.Model.AdditionalData["pixPayerMasked"] = JToken.FromObject(details?["payerTaxNumberMasked"]?.ToString() ?? "");
+            context.Model.AdditionalData["pixExpiresAt"] = JToken.FromObject(details?["expiresAt"]?.ToString() ?? "");
+        }
 
         var isTestMode = details?["isTestMode"]?.Value<bool>() == true;
         var checkoutId = details?["checkoutId"]?.ToString();

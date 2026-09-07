@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace BTCPayServer.Plugins.DepixApp.Services;
 
@@ -35,6 +37,29 @@ public static class TaxNumber
 
         return Invalid("CPF ou CNPJ inválido. Use 11 dígitos (CPF) ou 14 caracteres (CNPJ).");
     }
+
+    /// <summary>
+    /// The form shown next to the QR so the payer can tell which document it was issued for
+    /// without the page carrying the whole number: 529.982.247-25 → ***.982.247-**,
+    /// 12.ABC.345/01-DE-35 → **.ABC.345/01DE-**.
+    /// </summary>
+    public static string Mask(string normalized)
+    {
+        return normalized.Length switch
+        {
+            11 => $"***.{normalized[3..6]}.{normalized[6..9]}-**",
+            14 => $"**.{normalized[2..5]}.{normalized[5..8]}/{normalized[8..12]}-**",
+            _ => new string('*', normalized.Length)
+        };
+    }
+
+    /// <summary>
+    /// What the prompt stores to recognise the same document on a later submission. A CPF
+    /// has too little entropy for this to be secret; the point is only to keep the number
+    /// itself out of the invoice blob.
+    /// </summary>
+    public static string Fingerprint(string normalized)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized))).ToLowerInvariant();
 
     private static Result Invalid(string error) => new(false, "", error);
     private static bool IsDigit(char c) => c is >= '0' and <= '9';

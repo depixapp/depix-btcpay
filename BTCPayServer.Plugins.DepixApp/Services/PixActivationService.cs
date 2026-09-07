@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Globalization;
-using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -41,6 +40,12 @@ public class PixActivationService(
     public const int MinExpiresInSeconds = 300;
     public const int MaxExpiresInSeconds = 1200;
 
+    /// <summary>
+    /// How many QRs one invoice may get. A payer correcting a mistyped document needs two or
+    /// three; the cap keeps anyone holding the invoice link from churning QRs upstream.
+    /// </summary>
+    public const int MaxCheckoutsPerInvoice = 5;
+
     public const string GenericPayerError = "Não foi possível gerar o QR Code Pix agora. Tente novamente em instantes.";
 
     public sealed record Outcome(int StatusCode, string? Message)
@@ -48,14 +53,9 @@ public class PixActivationService(
         public static Outcome Ok() => new(200, null);
     }
 
-    // A double click must not produce two QRs for the same invoice. Striped so unrelated
-    // invoices never wait on each other.
-    private static readonly SemaphoreSlim[] InvoiceLocks =
-        Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    // A double click, or two tabs, must not produce two QRs for the same invoice.
+    private readonly KeyedLock _invoiceLocks = new();
 
-    /// <summary>
-    /// The QR should not outlive the invoice, within what the API accepts.
-    /// </summary>
     public static int ClampExpiresIn(TimeSpan remaining)
         => Math.Clamp((int)remaining.TotalSeconds, MinExpiresInSeconds, MaxExpiresInSeconds);
 
@@ -73,13 +73,17 @@ public class PixActivationService(
     /// </summary>
     public static bool IsLive(string? status, string? expiresAt, DateTimeOffset now)
     {
-        if (DepixStatusExtensions.TryParse(status, out var parsed)
-            && parsed is DepixStatus.Processing or DepixStatus.Approved or DepixStatus.Completed)
+        if (IsPaid(status))
             return true;
         if (!DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var expiry))
             return true;
         return expiry > now;
     }
+
+    /// <summary>Reports whether the webhook already told us the payer paid this checkout.</summary>
+    public static bool IsPaid(string? status)
+        => DepixStatusExtensions.TryParse(status, out var parsed)
+           && parsed is DepixStatus.Processing or DepixStatus.Approved or DepixStatus.Completed;
 
     /// <summary>
     /// What the payer sees when the API refuses the checkout. Only errors about the payer's
@@ -92,18 +96,22 @@ public class PixActivationService(
         {
             using var doc = JsonDocument.Parse(ex.Body);
             var root = doc.RootElement;
-            var code = root.TryGetProperty("error", out var error) && error.TryGetProperty("code", out var c)
+            if (root.ValueKind != JsonValueKind.Object)
+                return GenericPayerError;
+
+            var code = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+                       && error.TryGetProperty("code", out var c)
                 ? c.GetString()
                 : null;
-            root.TryGetProperty("response", out var response);
-            var hasResponse = response.ValueKind == JsonValueKind.Object;
+            var hasResponse = root.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object;
 
             if (code == "validation_error" && hasResponse
                 && response.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array)
             {
                 foreach (var fieldError in errors.EnumerateArray())
                 {
-                    if (fieldError.TryGetProperty("field", out var field) && field.GetString() == "payer_tax_number"
+                    if (fieldError.ValueKind == JsonValueKind.Object
+                        && fieldError.TryGetProperty("field", out var field) && field.GetString() == "payer_tax_number"
                         && fieldError.TryGetProperty("message", out var message) && message.GetString() is { Length: > 0 } text)
                         return text;
                 }
@@ -114,7 +122,7 @@ public class PixActivationService(
                 && errorMessage.GetString() is { Length: > 0 } velocityText)
                 return velocityText;
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
         }
         return GenericPayerError;
@@ -122,50 +130,57 @@ public class PixActivationService(
 
     /// <summary>
     /// Creates the checkout for <paramref name="invoiceId"/> with the payer's document and
-    /// stores the QR on the Pix prompt. Idempotent while the current QR is still valid.
+    /// stores the QR on the Pix prompt. Submitting the same document again while the QR is
+    /// valid changes nothing; a different document replaces the QR, up to
+    /// <see cref="MaxCheckoutsPerInvoice"/> per invoice.
     /// </summary>
-    /// <param name="callbackUrlForStore">Builds the absolute webhook URL for a store id.</param>
-    public async Task<Outcome> ActivateAsync(string invoiceId, string? rawTaxNumber, Func<string, string> callbackUrlForStore, CancellationToken ct)
+    public async Task<Outcome> ActivateAsync(string invoiceId, string? rawTaxNumber, CancellationToken ct)
     {
         var taxNumber = TaxNumber.Validate(rawTaxNumber);
         if (!taxNumber.Valid)
             return new Outcome(400, taxNumber.Error);
 
-        var invoiceLock = InvoiceLocks[(uint)invoiceId.GetHashCode() % (uint)InvoiceLocks.Length];
-        await invoiceLock.WaitAsync(ct);
-        try
-        {
-            return await ActivateLockedAsync(invoiceId, taxNumber.Normalized, callbackUrlForStore, ct);
-        }
-        finally
-        {
-            invoiceLock.Release();
-        }
+        using var _ = await _invoiceLocks.LockAsync(invoiceId, ct);
+        return await ActivateLockedAsync(invoiceId, taxNumber.Normalized, ct);
     }
 
-    private async Task<Outcome> ActivateLockedAsync(string invoiceId, string taxNumber, Func<string, string> callbackUrlForStore, CancellationToken ct)
+    private async Task<Outcome> ActivateLockedAsync(string invoiceId, string taxNumber, CancellationToken ct)
     {
-        var invoice = await invoiceRepository.GetInvoice(invoiceId);
-        var prompt = invoice?.GetPaymentPrompt(DePixPlugin.PixPmid);
-        if (invoice is null || prompt is null)
-            return new Outcome(404, "Pagamento por Pix não está disponível para esta fatura.");
-        if (invoice.GetInvoiceState().Status != InvoiceStatus.New)
-            return new Outcome(409, "Esta fatura não aceita mais pagamentos.");
-        var remaining = invoice.ExpirationTime - DateTimeOffset.UtcNow;
-        if (remaining <= TimeSpan.Zero)
-            return new Outcome(409, "Esta fatura expirou.");
-
         using var scope = scopeFactory.CreateScope();
         var handlers = scope.ServiceProvider.GetRequiredService<PaymentMethodHandlerDictionary>();
         if (!handlers.TryGetValue(DePixPlugin.PixPmid, out var handler))
             return new Outcome(503, GenericPayerError);
 
-        var details = prompt.Details is null
-            ? new DePixPaymentMethodDetails()
-            : handler.ParsePaymentPromptDetails(prompt.Details) as DePixPaymentMethodDetails ?? new DePixPaymentMethodDetails();
+        var (invoice, prompt, details) = await LoadAsync(invoiceId, handler);
+        if (invoice is null || prompt is null || details is null)
+            return new Outcome(404, "Pagamento por Pix não está disponível para esta fatura.");
+        if (invoice.GetInvoiceState().Status != InvoiceStatus.New)
+            return new Outcome(409, "Esta fatura não aceita mais pagamentos.");
 
+        // A QR cannot be shorter than the API minimum, so past this point it would outlive
+        // the invoice and any payment would arrive on an expired invoice.
+        var remaining = invoice.ExpirationTime - DateTimeOffset.UtcNow;
+        if (remaining < TimeSpan.FromSeconds(MinExpiresInSeconds))
+            return new Outcome(409, "Esta fatura está perto de expirar e não aceita mais pagamento por Pix. Peça uma nova cobrança ao vendedor.");
+
+        var fingerprint = TaxNumber.Fingerprint(taxNumber);
         if (HasLiveCheckout(details, DateTimeOffset.UtcNow))
-            return Outcome.Ok();
+        {
+            if (IsPaid(details.Status) || details.PayerTaxNumberHash is null || details.PayerTaxNumberHash == fingerprint)
+                return Outcome.Ok();
+            // Different document: the current QR is unpayable for this payer, replace it below.
+        }
+
+        if (details.CheckoutAttempts >= MaxCheckoutsPerInvoice)
+            return new Outcome(409, "Esta fatura já gerou o máximo de QR Codes Pix. Peça uma nova cobrança ao vendedor.");
+
+        // Captured from the merchant's own request at invoice creation; never from the
+        // anonymous request reaching this service.
+        if (string.IsNullOrEmpty(details.CallbackUrl))
+        {
+            logger.LogWarning("DePix: invoice {InvoiceId} has a Pix prompt without a callback URL; cannot create a checkout", invoiceId);
+            return new Outcome(503, GenericPayerError);
+        }
 
         var store = await storeRepository.FindStore(invoice.StoreId);
         if (store is null)
@@ -190,7 +205,7 @@ public class PixActivationService(
         var request = new DepixCheckoutRequest(
             amountInCents,
             $"BTCPay Invoice {invoice.Id}",
-            callbackUrlForStore(store.Id),
+            details.CallbackUrl,
             taxNumber,
             ClampExpiresIn(remaining));
 
@@ -217,20 +232,47 @@ public class PixActivationService(
             return new Outcome(503, GenericPayerError);
         }
 
-        DepixService.ApplyCheckout(details, checkout);
-        prompt.Destination = checkout.PixPayload;
-        prompt.Details = JToken.FromObject(details, handler.Serializer);
-        await invoiceRepository.UpdatePrompt(invoice.Id, prompt);
+        // The API call took time; a webhook may have updated the prompt meanwhile, so the
+        // new checkout is applied onto what is stored now, not onto the copy read above.
+        var (freshInvoice, freshPrompt, freshDetails) = await LoadAsync(invoiceId, handler);
+        if (freshInvoice is null || freshPrompt is null || freshDetails is null)
+            return new Outcome(404, "Pagamento por Pix não está disponível para esta fatura.");
+        if (IsPaid(freshDetails.Status))
+        {
+            logs.Write($"PIX: checkout {checkout.Id} discarded, the invoice was paid while it was being created", InvoiceEventData.EventSeverity.Warning);
+            await invoiceRepository.AddInvoiceLogs(invoice.Id, logs);
+            return Outcome.Ok();
+        }
 
-        logs.Write($"PIX: checkout {checkout.Id} created with the payer document informed at checkout", InvoiceEventData.EventSeverity.Info);
+        DepixService.ApplyCheckout(freshDetails, checkout);
+        freshDetails.PayerTaxNumberHash = fingerprint;
+        freshDetails.PayerTaxNumberMasked = TaxNumber.Mask(taxNumber);
+        freshDetails.CheckoutAttempts++;
+        freshPrompt.Destination = checkout.PixPayload;
+        freshPrompt.Details = JToken.FromObject(freshDetails, handler.Serializer);
+        await invoiceRepository.UpdatePrompt(invoice.Id, freshPrompt);
+
+        logs.Write($"PIX: checkout {checkout.Id} created for payer {freshDetails.PayerTaxNumberMasked} (informed at checkout)", InvoiceEventData.EventSeverity.Info);
         await invoiceRepository.AddInvoiceLogs(invoice.Id, logs);
 
         // The checkout page listens for this on its websocket and reloads the QR.
-        events.Publish(new InvoiceNewPaymentDetailsEvent(invoice.Id, details, DePixPlugin.PixPmid));
+        events.Publish(new InvoiceNewPaymentDetailsEvent(invoice.Id, freshDetails, DePixPlugin.PixPmid));
         events.Publish(new InvoiceNeedUpdateEvent(invoice.Id));
         return Outcome.Ok();
     }
 
-    private static string Truncate(string value, int max)
+    private async Task<(InvoiceEntity? Invoice, PaymentPrompt? Prompt, DePixPaymentMethodDetails? Details)> LoadAsync(string invoiceId, IPaymentMethodHandler handler)
+    {
+        var invoice = await invoiceRepository.GetInvoice(invoiceId);
+        var prompt = invoice?.GetPaymentPrompt(DePixPlugin.PixPmid);
+        if (invoice is null || prompt is null)
+            return (null, null, null);
+        var details = prompt.Details is null
+            ? new DePixPaymentMethodDetails()
+            : handler.ParsePaymentPromptDetails(prompt.Details) as DePixPaymentMethodDetails ?? new DePixPaymentMethodDetails();
+        return (invoice, prompt, details);
+    }
+
+    internal static string Truncate(string value, int max)
         => value.Length <= max ? value : value[..max];
 }
