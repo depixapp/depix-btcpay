@@ -6,11 +6,29 @@ Pix payment amounts range from **R$ 5.00 to R$ 6,000.00** per transaction.
 
 ## How it works
 
-1. Customer creates an invoice (or uses your Point of Sale).
-2. The plugin calls the DePix API to generate a Pix checkout with a QR code.
-3. Customer scans the QR code and pays via Pix using any Brazilian bank app.
-4. DePix sends a webhook to BTCPay confirming payment.
-5. Funds settle to your **DePix (Liquid) wallet**.
+1. An invoice is created (checkout, Point of Sale, API).
+2. On the checkout page the customer picks Pix and informs their **CPF or CNPJ**.
+3. The plugin calls the DePix API to generate a Pix QR code issued in the payer's name.
+4. Customer scans the QR code and pays via Pix using any Brazilian bank app, from an account under that CPF/CNPJ.
+5. DePix sends a webhook to BTCPay confirming payment.
+6. Funds settle to your **DePix (Liquid) wallet**.
+
+### Why the payer's CPF/CNPJ is needed
+
+Pix QR codes generated through DePix are bound to the payer's document, so the QR code can only be created once the payer is known. That is why the plugin asks for it on the checkout page rather than at invoice creation.
+
+If your store already collects the customer's CPF/CNPJ (an e-commerce checkout, for example), pass it when creating the invoice as the metadata field `buyerTaxNumber` (the API field name `payer_tax_number` is also accepted) and the QR code is generated right away, with no extra step for the customer:
+
+```json
+POST /api/v1/stores/{storeId}/invoices
+{
+  "amount": "50.00",
+  "currency": "BRL",
+  "metadata": { "buyerTaxNumber": "529.982.247-25" }
+}
+```
+
+An invalid document in the metadata is ignored (the reason is written to the invoice logs) and the customer is asked on the checkout page instead.
 
 ## Requirements
 

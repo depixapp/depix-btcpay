@@ -1,4 +1,6 @@
+using System;
 using BTCPayServer.Payments;
+using BTCPayServer.Plugins.DepixApp.Services;
 using Newtonsoft.Json.Linq;
 
 namespace BTCPayServer.Plugins.DepixApp.PaymentHandlers;
@@ -15,21 +17,37 @@ public class PixCheckoutModelExtension : ICheckoutModelExtension
         if (context is not { Handler: PixPaymentMethodHandler })
             return;
 
+        var details = context.Prompt.Details;
+        var pixPayload = PayloadToShow(details, DateTimeOffset.UtcNow);
+
         context.Model.CheckoutBodyComponentName = CheckoutBodyComponentName;
-        context.Model.ExpirationSeconds = 900;
         context.Model.Activated = true;
-        // Fall back to legacy "copyPaste" key for invoices created before the migration
-        context.Model.InvoiceBitcoinUrl = context.Prompt.Details["pixPayload"]?.ToString()
-                                       ?? context.Prompt.Details["copyPaste"]?.ToString();
-        context.Model.InvoiceBitcoinUrlQR = context.Prompt.Destination;
+        context.Model.InvoiceBitcoinUrl = pixPayload;
+        context.Model.InvoiceBitcoinUrlQR = pixPayload;
         context.Model.ShowPayInWalletButton = false;
         context.Model.CelebratePayment = true;
+        context.Model.AdditionalData["pixPayerUrl"] =
+            JToken.FromObject($"{context.Model.RootPath}depix/invoices/{context.InvoiceEntity.Id}/payer");
 
-        var isTestMode = context.Prompt.Details["isTestMode"]?.Value<bool>() == true;
-        if (isTestMode)
-        {
-            var checkoutId = context.Prompt.Details["checkoutId"]?.ToString();
+        var isTestMode = details?["isTestMode"]?.Value<bool>() == true;
+        var checkoutId = details?["checkoutId"]?.ToString();
+        if (isTestMode && !string.IsNullOrEmpty(checkoutId))
             context.Model.AdditionalData["simulateUrl"] = JToken.FromObject($"{DepixApiBase}/pay/{checkoutId}/simulate");
-        }
+    }
+
+    /// <summary>
+    /// The Pix payload the page should render, or null when the page must ask for the
+    /// payer's CPF/CNPJ instead: no checkout yet, or a QR that expired unpaid (the payer
+    /// endpoint then issues a new one). Invoices from before the checkout migration keep
+    /// their payload under "copyPaste".
+    /// </summary>
+    public static string? PayloadToShow(JToken? details, DateTimeOffset now)
+    {
+        var payload = details?["pixPayload"]?.ToString() ?? details?["copyPaste"]?.ToString();
+        if (string.IsNullOrEmpty(payload))
+            return null;
+        var expiresAt = details?["expiresAt"]?.ToString();
+        var status = details?["status"]?.ToString();
+        return PixActivationService.IsLive(status, expiresAt, now) ? payload : null;
     }
 }

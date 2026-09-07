@@ -267,73 +267,76 @@ public class DepixService(
     }
 
     /// <summary>
-    /// Creates a new checkout via POST /api/checkouts
+    /// Body of POST /api/checkouts for <paramref name="request"/>.
+    /// </summary>
+    public static Dictionary<string, object> BuildCheckoutPayload(DepixCheckoutRequest request)
+    {
+        return new Dictionary<string, object>
+        {
+            ["amount"] = request.AmountInCents,
+            ["description"] = request.Description,
+            ["callback_url"] = request.CallbackUrl,
+            ["payer_tax_number"] = request.PayerTaxNumber,
+            ["expires_in"] = request.ExpiresInSeconds
+        };
+    }
+
+    /// <summary>
+    /// Creates a Pix checkout via POST /api/checkouts.
     /// </summary>
     /// <param name="client">Authenticated HttpClient</param>
-    /// <param name="amountInCents">Amount in cents</param>
-    /// <param name="description">Payment description</param>
-    /// <param name="callbackUrl">Webhook callback URL for this checkout</param>
+    /// <param name="request">Checkout parameters, including the payer's CPF/CNPJ</param>
     /// <param name="ct">Cancellation token</param>
     /// <returns>The checkout response</returns>
-    /// <exception cref="PaymentMethodUnavailableException">Thrown if request fails</exception>
-    public async Task<DepixCheckoutResponse> RequestCheckoutAsync(HttpClient client, int amountInCents, string description, string callbackUrl, CancellationToken ct)
+    /// <exception cref="DepixApiException">The API answered with an error or an unusable body</exception>
+    public async Task<DepixCheckoutResponse> RequestCheckoutAsync(HttpClient client, DepixCheckoutRequest request, CancellationToken ct)
     {
-        var payload = new Dictionary<string, object>
-        {
-            ["amount"] = amountInCents,
-            ["description"] = description,
-            ["callback_url"] = callbackUrl
-        };
-
-        var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        var content = new StringContent(JsonSerializer.Serialize(BuildCheckoutPayload(request)), Encoding.UTF8, "application/json");
         var resp = await client.PostAsync("checkouts", content, ct);
-        if (!resp.IsSuccessStatusCode)
-        {
-            var errorBody = await resp.Content.ReadAsStringAsync(ct);
-            throw new PaymentMethodUnavailableException(
-                $"Failed to create DePix checkout: HTTP {(int)resp.StatusCode} — {errorBody[..Math.Min(500, errorBody.Length)]}");
-        }
-
         var body = await resp.Content.ReadAsStringAsync(ct);
-        using var doc = JsonDocument.Parse(body);
+        if (!resp.IsSuccessStatusCode)
+            throw new DepixApiException((int)resp.StatusCode, body);
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            throw new DepixApiException((int)resp.StatusCode, "response is not JSON");
+        }
+        using var _ = doc;
         var root = doc.RootElement;
 
-        var id         = root.GetProperty("id").GetString();
-        var paymentUrl = root.GetProperty("payment_url").GetString();
-        var pixPayload = root.GetProperty("pix").GetProperty("qr_code").GetString();
-        var expiresAt  = root.GetProperty("expires_at").GetString();
+        var id         = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+        var paymentUrl = root.TryGetProperty("payment_url", out var urlEl) ? urlEl.GetString() : null;
+        var pixPayload = root.TryGetProperty("pix", out var pixEl) && pixEl.TryGetProperty("qr_code", out var qrEl) ? qrEl.GetString() : null;
+        var expiresAt  = root.TryGetProperty("expires_at", out var expEl) ? expEl.GetString() : null;
 
         if (string.IsNullOrEmpty(id))
-            throw new PaymentMethodUnavailableException("DePix response did not include id");
+            throw new DepixApiException((int)resp.StatusCode, "response did not include id");
         if (string.IsNullOrEmpty(pixPayload))
-            throw new PaymentMethodUnavailableException("DePix response did not include pix_payload");
+            throw new DepixApiException((int)resp.StatusCode, "response did not include pix.qr_code");
 
         return new DepixCheckoutResponse(id!, paymentUrl ?? "", pixPayload!, expiresAt ?? "");
     }
 
     /// <summary>
-    /// Applies the checkout details to the payment prompt
+    /// Records <paramref name="checkout"/> on the prompt details. A checkout being replaced
+    /// stays listed so a webhook about it still finds the invoice.
     /// </summary>
-    /// <param name="context">The payment method context</param>
-    /// <param name="checkoutResponse">The checkout response from DePix</param>
-    /// <param name="depixAddress">The DePix address</param>
-    public void ApplyPromptDetails(PaymentMethodContext context, DepixCheckoutResponse checkoutResponse, string depixAddress, bool isTestMode = false)
+    public static void ApplyCheckout(DePixPaymentMethodDetails details, DepixCheckoutResponse checkout)
     {
-        context.Prompt.Destination = checkoutResponse.PixPayload;
-
-        var details = context.Prompt.Details is null
-            ? new DePixPaymentMethodDetails()
-            : context.Handler.ParsePaymentPromptDetails(context.Prompt.Details) as DePixPaymentMethodDetails ??
-              new DePixPaymentMethodDetails();
-
-        details.CheckoutId = checkoutResponse.Id;
-        details.PaymentUrl = checkoutResponse.PaymentUrl;
-        details.PixPayload = checkoutResponse.PixPayload;
-        details.ExpiresAt = checkoutResponse.ExpiresAt;
-        details.DepixAddress = depixAddress;
-        details.IsTestMode = isTestMode;
-
-        context.Prompt.Details = JToken.FromObject(details, context.Handler.Serializer);
+        if (!string.IsNullOrEmpty(details.CheckoutId) && details.CheckoutId != checkout.Id)
+        {
+            details.PreviousCheckoutIds ??= new List<string>();
+            details.PreviousCheckoutIds.Add(details.CheckoutId);
+        }
+        details.CheckoutId = checkout.Id;
+        details.PaymentUrl = checkout.PaymentUrl;
+        details.PixPayload = checkout.PixPayload;
+        details.ExpiresAt = checkout.ExpiresAt;
     }
 
     /// <summary>
@@ -668,6 +671,7 @@ public class DepixService(
                            WHERE (@storeId IS NULL OR "StoreDataId" = @storeId)
                              AND (
                                  ("Blob2"->'prompts'->'PIX'->'details'->>'checkoutId') = @checkoutId
+                                 OR ("Blob2"->'prompts'->'PIX'->'details'->'previousCheckoutIds') @> to_jsonb(@checkoutId::text)
                                  OR ("Blob2"->'prompts'->'PIX'->'details'->>'qrId') = @checkoutId
                              )
                            ORDER BY "Created" DESC

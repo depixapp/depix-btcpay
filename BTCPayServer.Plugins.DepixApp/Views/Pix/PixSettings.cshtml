@@ -42,6 +42,13 @@
                 </div>
             </div>
 
+            <div class="alert alert-info my-4">
+                <strong>Payer identification:</strong> Pix QR codes are issued in the payer's name, so the
+                checkout page asks the customer for their CPF/CNPJ before showing the QR code.
+                Integrations that already know it can pass it as the invoice metadata field
+                <code>buyerTaxNumber</code> and the QR code is generated immediately.
+            </div>
+
             @if (Model.EffectiveUsesServerConfig && !Model.IsStoreCfgValid)
             {
                 <div class="alert alert-info my-4">

@@ -1,13 +1,17 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Data;
 using BTCPayServer.Payments;
 using BTCPayServer.Payments.Bitcoin;
 using BTCPayServer.Plugins.Altcoins;
+using BTCPayServer.Plugins.DepixApp.Data.Models;
 using BTCPayServer.Plugins.DepixApp.Errors;
 using BTCPayServer.Plugins.DepixApp.Services;
+using BTCPayServer.Services.Invoices;
 using Microsoft.AspNetCore.Http;
 using Newtonsoft.Json.Linq;
 using JsonSerializer = Newtonsoft.Json.JsonSerializer;
@@ -24,6 +28,13 @@ public class PixPaymentMethodHandler(
     IHttpContextAccessor httpContextAccessor)
     : IPaymentMethodHandler, IHasNetwork
 {
+    /// <summary>
+    /// Invoice metadata keys an integrator can use to pass the payer's CPF/CNPJ up front.
+    /// The first is BTCPay's naming (next to buyerName, buyerEmail…); the second is the
+    /// DePix API field name.
+    /// </summary>
+    public static readonly string[] MetadataTaxNumberKeys = ["buyerTaxNumber", "payer_tax_number"];
+
     /// <summary>
     /// The payment method ID for Pix
     /// </summary>
@@ -47,7 +58,10 @@ public class PixPaymentMethodHandler(
     }
 
     /// <summary>
-    /// Configures the payment prompt with Pix details
+    /// Configures the payment prompt with Pix details. The Pix QR itself is issued in the
+    /// payer's name, so it is only created here when the invoice metadata already carries
+    /// the payer's CPF/CNPJ; otherwise the checkout page asks the customer for it and
+    /// <see cref="PixActivationService"/> creates the QR at that moment.
     /// </summary>
     /// <param name="context">The payment method context</param>
     /// <exception cref="PaymentMethodUnavailableException">Thrown if configuration is missing or invalid</exception>
@@ -75,19 +89,6 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException(
                 $"Amount R$ {amountInBrl:F2} exceeds the Pix maximum of R$ {DepixService.MaxAmountBrl:F2}");
 
-        using var client = depixService.CreateDepixClient(apiKey);
-
-        var callbackUrl = BuildCallbackUrl(store.Id);
-        var description = $"BTCPay Invoice {context.InvoiceEntity.Id}";
-
-        var checkout = await depixService.RequestCheckoutAsync(
-            client,
-            amountInCents,
-            description,
-            callbackUrl,
-            CancellationToken.None);
-
-        // Reserve address only after checkout is created — avoids orphaned Liquid addresses on API failures.
         // Wrap plugin exceptions so BTCPay treats a missing Liquid wallet as "method unavailable" rather than a hard error.
         string address;
         try
@@ -99,8 +100,65 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException($"DePix Liquid wallet not configured: {ex.Message}");
         }
 
-        var isTestMode = apiKey.StartsWith("sk_test_", StringComparison.Ordinal);
-        depixService.ApplyPromptDetails(context, checkout, address, isTestMode);
+        var details = new DePixPaymentMethodDetails
+        {
+            DepixAddress = address,
+            IsTestMode = apiKey.StartsWith("sk_test_", StringComparison.Ordinal)
+        };
+
+        var taxNumber = PayerTaxNumberFromMetadata(context.InvoiceEntity.Metadata, out var metadataError);
+        if (metadataError is not null)
+            context.Logs.Write(
+                $"Ignoring the payer tax number in the invoice metadata ({metadataError}); the payer will be asked for it at checkout.",
+                InvoiceEventData.EventSeverity.Warning);
+
+        if (taxNumber is not null)
+        {
+            var request = new DepixCheckoutRequest(
+                amountInCents,
+                $"BTCPay Invoice {context.InvoiceEntity.Id}",
+                BuildCallbackUrl(store.Id),
+                taxNumber,
+                PixActivationService.ClampExpiresIn(context.InvoiceEntity.ExpirationTime - DateTimeOffset.UtcNow));
+            try
+            {
+                using var client = depixService.CreateDepixClient(apiKey);
+                var checkout = await depixService.RequestCheckoutAsync(client, request, CancellationToken.None);
+                DepixService.ApplyCheckout(details, checkout);
+                context.Prompt.Destination = checkout.PixPayload;
+            }
+            catch (Exception ex) when (ex is DepixApiException or HttpRequestException or TaskCanceledException)
+            {
+                // Not fatal for the invoice: the checkout page retries with the payer's own input.
+                var reason = ex is DepixApiException api ? $"HTTP {api.StatusCode}: {Truncate(api.Body, 300)}" : ex.Message;
+                context.Logs.Write(
+                    $"Could not create the Pix checkout with the payer tax number from the invoice metadata ({reason}); the payer will be asked for it at checkout.",
+                    InvoiceEventData.EventSeverity.Warning);
+            }
+        }
+
+        context.Prompt.Details = JToken.FromObject(details, Serializer);
+    }
+
+    /// <summary>
+    /// Reads the payer's CPF/CNPJ from the invoice metadata, normalized for the API, or null
+    /// when absent. <paramref name="error"/> explains a value that was present but invalid.
+    /// </summary>
+    public static string? PayerTaxNumberFromMetadata(InvoiceMetadata? metadata, out string? error)
+    {
+        error = null;
+        foreach (var key in MetadataTaxNumberKeys)
+        {
+            var raw = metadata?.GetAdditionalData<string>(key);
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            var result = TaxNumber.Validate(raw);
+            if (result.Valid)
+                return result.Normalized;
+            error = $"{key}: {result.Error}";
+            return null;
+        }
+        return null;
     }
 
     private string BuildCallbackUrl(string storeId)
@@ -113,6 +171,9 @@ public class PixPaymentMethodHandler(
             "Cannot build absolute webhook callback URL: no HTTP context available. " +
             "Ensure a canonical BTCPay Server URL is configured.");
     }
+
+    private static string Truncate(string value, int max)
+        => value.Length <= max ? value : value[..max];
 
     /// <summary>
     /// JSON serializer for the handler
@@ -169,6 +230,8 @@ public class DePixPaymentData
 public class DePixPaymentMethodDetails
 {
     public string? CheckoutId { get; set; }
+    /// <summary>Checkouts this invoice had before the current one (replaced after expiring).</summary>
+    public List<string>? PreviousCheckoutIds { get; set; }
     public string? PaymentUrl { get; set; }
     public string? PixPayload { get; set; }
     public string? ExpiresAt { get; set; }
