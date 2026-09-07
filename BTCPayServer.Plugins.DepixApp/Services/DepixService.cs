@@ -511,6 +511,22 @@ public class DepixService(
         return PixActivationService.IsPaid(status);
     }
 
+    /// <summary>
+    /// The status to keep on the prompt after a webhook. Deliveries are unordered, so a
+    /// retried <c>pending</c> or a late <c>expired</c> must not erase a recorded payment;
+    /// a cancellation after payment (a refund) is real information and does replace it.
+    /// </summary>
+    public static string? NextStatus(string? current, string? incoming)
+    {
+        if (incoming is null)
+            return current;
+        if (PixActivationService.IsPaid(current)
+            && DepixStatusExtensions.TryParse(incoming, out var parsed)
+            && parsed is DepixStatus.Pending or DepixStatus.Expired)
+            return current;
+        return incoming;
+    }
+
     private async Task ProcessWebhookForInvoiceAsync(string invoiceId, DepixWebhookPayload payload, CancellationToken cancellationToken)
     {
         // Same lock as PixActivationService: the prompt blob is replaced whole on write, so
@@ -553,7 +569,7 @@ public class DepixService(
             return;
         }
 
-        if (data.Status is not null) details.Status = data.Status;
+        details.Status = NextStatus(details.Status, data.Status);
         if (data.Amount is not null) details.Amount = data.Amount;
         if (data.BlockchainTxId is not null) details.BlockchainTxId = data.BlockchainTxId;
 
@@ -696,14 +712,17 @@ public class DepixService(
     public async Task<EffectivePixConfig> GetEffectiveConfigAsync(PixPaymentMethodConfig? storeCfg)
     {
         var serverCfg = await GetServerConfigAsync();
+        // The public address is the same whoever owns the credentials, so either side's pin
+        // serves both: a store on server credentials may still be the one that pinned it.
+        var webhookBaseUrl = string.IsNullOrWhiteSpace(storeCfg?.WebhookBaseUrl) ? serverCfg.WebhookBaseUrl : storeCfg!.WebhookBaseUrl;
+
         if (storeCfg is not null && IsConfigValid(storeCfg.EncryptedApiKey, storeCfg.EncryptedWebhookSecret))
         {
-            // The public address is the server's, so a store that never pinned one borrows the admin's.
             return new EffectivePixConfig(
                 DepixConfigSource.Store,
                 storeCfg.EncryptedApiKey,
                 storeCfg.EncryptedWebhookSecret,
-                string.IsNullOrWhiteSpace(storeCfg.WebhookBaseUrl) ? serverCfg.WebhookBaseUrl : storeCfg.WebhookBaseUrl);
+                webhookBaseUrl);
         }
 
         if (IsConfigValid(serverCfg.EncryptedApiKey, serverCfg.EncryptedWebhookSecret))
@@ -712,7 +731,7 @@ public class DepixService(
                 DepixConfigSource.Server,
                 serverCfg.EncryptedApiKey,
                 serverCfg.EncryptedWebhookSecret,
-                serverCfg.WebhookBaseUrl);
+                webhookBaseUrl);
         }
 
         return new EffectivePixConfig(

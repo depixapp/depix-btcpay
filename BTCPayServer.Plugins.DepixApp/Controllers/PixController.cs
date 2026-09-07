@@ -40,12 +40,16 @@ public class PixController(
         // only an address the DePix API can reach, never a tunnel, LAN name or onion service.
         if (cfg is not null && string.IsNullOrEmpty(cfg.WebhookBaseUrl) && requestIsPublic)
         {
-            var store = await storeRepository.FindStore(StoreData.Id) ?? StoreData;
-            var fresh = store.GetPaymentMethodConfig<PixPaymentMethodConfig>(pmid, handlers) ?? cfg;
-            fresh.WebhookBaseUrl = requestBaseUrl;
-            store.SetPaymentMethodConfig(handlers[pmid], fresh);
-            await storeRepository.UpdateStore(store);
-            cfg.WebhookBaseUrl = requestBaseUrl;
+            // Re-read before writing: another tab may have pinned or removed the config meanwhile.
+            var store = await storeRepository.FindStore(StoreData.Id);
+            var fresh = store?.GetPaymentMethodConfig<PixPaymentMethodConfig>(pmid, handlers);
+            if (store is not null && fresh is not null && string.IsNullOrEmpty(fresh.WebhookBaseUrl))
+            {
+                fresh.WebhookBaseUrl = requestBaseUrl;
+                store.SetPaymentMethodConfig(handlers[pmid], fresh);
+                await storeRepository.UpdateStore(store);
+                cfg.WebhookBaseUrl = requestBaseUrl;
+            }
         }
 
         var serverCfg = await depixService.GetServerConfigAsync();
@@ -88,10 +92,10 @@ public class PixController(
             ApiKey = maskedApiKey,
             WebhookSecret = "",
             WebhookUrl = webhookUrl,
-            WebhookUrlPinned = pinnedWebhookUrl is not null,
             WebhookUrlFromRequest = pinnedWebhookUrl is not null && pinnedWebhookUrl != requestWebhookUrl ? requestWebhookUrl : null,
             PublicUrlMissing = pinnedWebhookUrl is null && !requestIsPublic,
             RequestBaseUrl = requestBaseUrl,
+            RequestIsPublic = requestIsPublic,
             WebhookSecretDisplay = webhookSecretDisplay,
             IsStoreCfgValid = isStoreCfgValid,
             IsServerCfgValid = isServerCfgValid,

@@ -219,6 +219,25 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         Assert.Equal($"https://admin.example/depix/webhooks/deposit/{Tester.StoreId}", Assert.Single(api.Requests)["callback_url"]?.ToString());
     }
 
+    // The admin configured DePix through a tunnel (nothing pinned server-side); the merchant,
+    // on those server credentials, opened the store settings through the public address.
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task PayerEndpoint_UsesTheStorePinnedBase_WhenCredentialsComeFromTheServer()
+    {
+        await using var api = await StubDepixApi.StartAsync();
+        await InitializeStoreOwnerAsync();
+        await Tester.AddDerivationScheme();
+        var invoiceId = await Tester.CreateInvoice(10m, "USD");
+        await SeedValidServerPixConfigAsync(webhookBaseUrl: null);
+        await SeedStorePixConfigWithoutCredentialsAsync(webhookBaseUrl: "https://store.example");
+        await InjectPixPromptAsync(invoiceId, new JsonObject { ["isTestMode"] = true }, destination: null);
+
+        var (status, body) = await PostPayerAsync(invoiceId, "52998224725", forwardedHost: "attacker.example");
+        Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
+        Assert.Equal($"https://store.example/depix/webhooks/deposit/{Tester.StoreId}", Assert.Single(api.Requests)["callback_url"]?.ToString());
+    }
+
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
     public async Task CheckoutPage_AsksForPayerDocument_WhenQrNotCreatedYet()
@@ -428,6 +447,25 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
             WHERE "Id" = @invoiceId
             """,
             new { invoiceId, promptJson = prompt.ToJsonString() });
+    }
+
+    // A store that relies on the server-level credentials: enabled, no keys of its own.
+    private async Task SeedStorePixConfigWithoutCredentialsAsync(string webhookBaseUrl)
+    {
+        var storeId = Tester.StoreId ?? throw new InvalidOperationException("Create a store first.");
+        var storeRepository = Server.PayTester.GetService<StoreRepository>();
+        var store = await storeRepository.FindStore(storeId)
+                    ?? throw new InvalidOperationException($"Store {storeId} not found.");
+
+        store.SetPaymentMethodConfig(PixPaymentMethodId, new JObject
+        {
+            ["isEnabled"] = true,
+            ["webhookBaseUrl"] = webhookBaseUrl
+        });
+        var blob = store.GetStoreBlob();
+        blob.SetExcluded(PixPaymentMethodId, false);
+        store.SetStoreBlob(blob);
+        await storeRepository.UpdateStore(store);
     }
 
     private async Task SeedStorePixConfigWithCredentialsAsync(string apiKey, string webhookSecret)

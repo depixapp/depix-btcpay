@@ -113,7 +113,8 @@
                 identifying: false,
                 identifyError: null,
                 changingPayer: false,
-                expiryTimer: null
+                expiryTimer: null,
+                gone: false
             };
         },
         watch: {
@@ -125,6 +126,7 @@
             }
         },
         beforeDestroy: function () {
+            this.gone = true;
             if (this.expiryTimer) clearTimeout(this.expiryTimer);
         },
         methods: {
@@ -148,7 +150,7 @@
                         .then(function () { return self.$root.fetchData(); })
                         .then(null, function () { /* transient failure: try again below */ })
                         .then(function () {
-                            if (self.expiryTimer === null)
+                            if (!self.gone && self.expiryTimer === null)
                                 self.scheduleRefreshAtExpiry(self.model.pixExpiresAt, Math.min(floor * 2, 60000));
                         });
                 }, delay);

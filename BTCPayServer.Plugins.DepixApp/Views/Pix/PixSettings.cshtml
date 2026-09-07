@@ -120,8 +120,15 @@
                         else if (Model.WebhookUrlFromRequest is not null)
                         {
                             <div class="alert alert-info" id="pix-webhook-url-mismatch">
-                                Webhooks use the recorded address below. This visit came through <code>@Model.WebhookUrlFromRequest</code>;
-                                to record that one instead, click Save while on your public HTTPS address.
+                                Webhooks use the recorded address below. This visit came through <code>@Model.RequestBaseUrl</code>.
+                                @if (Model.RequestIsPublic)
+                                {
+                                    <span>To record this address instead, click Save.</span>
+                                }
+                                else
+                                {
+                                    <span>That is not a public HTTPS address, so it cannot be recorded.</span>
+                                }
                             </div>
                         }
 

@@ -8,12 +8,12 @@ public class PixStoreViewModel
     public string? WebhookSecret { get; set; }
     /// <summary>The callback URL checkouts will carry: from the pinned base, else from this request.</summary>
     public string? WebhookUrl { get; set; }
-    public bool WebhookUrlPinned { get; set; }
     /// <summary>Set when this visit's address would give a different URL than the pinned one.</summary>
     public string? WebhookUrlFromRequest { get; set; }
     /// <summary>Nothing pinned yet and this visit's address is not a public https one, so it was not recorded.</summary>
     public bool PublicUrlMissing { get; set; }
     public string? RequestBaseUrl { get; set; }
+    public bool RequestIsPublic { get; set; }
     public string? WebhookSecretDisplay { get; set; }
     public bool IsStoreCfgValid { get; set; }
     public bool IsServerCfgValid { get; set; }
