@@ -48,7 +48,8 @@ public class DepixService(
     ApplicationDbContextFactory dbFactory,
     EventAggregator events,
     DisplayFormatter displayFormatter,
-    ISettingsRepository settingsRepository
+    ISettingsRepository settingsRepository,
+    KeyedLock invoiceLocks
 )
 {
     /// <summary>Minimum checkout amount in cents accepted by the DePix API.</summary>
@@ -85,7 +86,15 @@ public class DepixService(
     public record EffectivePixConfig(
         DepixConfigSource Source,
         string? EncryptedApiKey,
-        string? EncryptedWebhookSecret);
+        string? EncryptedWebhookSecret,
+        string? WebhookBaseUrl = null);
+
+    /// <summary>
+    /// The webhook callback URL for a store's checkouts, built from the base URL pinned when
+    /// the settings were saved, or null when the settings predate that field.
+    /// </summary>
+    public static string? ResolveCallbackUrl(EffectivePixConfig config, string storeId)
+        => string.IsNullOrWhiteSpace(config.WebhookBaseUrl) ? null : Utils.BuildWebhookUrl(config.WebhookBaseUrl, storeId);
 
     /// <summary>
     /// Checks if DePix is enabled for a store
@@ -212,7 +221,11 @@ public class DepixService(
     {
         var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
         var client = httpClientFactory.CreateClient();
-        client.BaseAddress = new Uri(ApiBaseUrl());
+        var baseUrl = ApiBaseUrl();
+        var configured = Environment.GetEnvironmentVariable("DEPIX_API_BASE_URL");
+        if (!string.IsNullOrWhiteSpace(configured) && baseUrl == DefaultApiBaseUrl)
+            logger.LogError("DePix: DEPIX_API_BASE_URL is not an absolute http(s) URL, using {Default}", DefaultApiBaseUrl);
+        client.BaseAddress = new Uri(baseUrl);
         client.Timeout = TimeSpan.FromSeconds(15);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         return client;
@@ -229,7 +242,10 @@ public class DepixService(
         var configured = Environment.GetEnvironmentVariable("DEPIX_API_BASE_URL");
         if (string.IsNullOrWhiteSpace(configured))
             return DefaultApiBaseUrl;
-        return configured.EndsWith('/') ? configured : configured + "/";
+        var withSlash = configured.EndsWith('/') ? configured : configured + "/";
+        return Uri.TryCreate(withSlash, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+            ? withSlash
+            : DefaultApiBaseUrl;
     }
 
     /// <summary>
@@ -476,8 +492,25 @@ public class DepixService(
         }
     }
 
+    /// <summary>
+    /// Reports whether a webhook about <paramref name="checkoutId"/> may change the invoice.
+    /// A checkout the invoice replaced (expired, or issued for another document) can still
+    /// bring money in, so its payment statuses count; its expiry or cancellation must not
+    /// touch an invoice whose current QR is live.
+    /// </summary>
+    public static bool WebhookApplies(DePixPaymentMethodDetails details, string? checkoutId, string? status)
+    {
+        if (string.IsNullOrEmpty(details.CheckoutId) || details.CheckoutId == checkoutId)
+            return true;
+        return PixActivationService.IsPaid(status);
+    }
+
     private async Task ProcessWebhookForInvoiceAsync(string invoiceId, DepixWebhookPayload payload, CancellationToken cancellationToken)
     {
+        // Same lock as PixActivationService: the prompt blob is replaced whole on write, so
+        // a checkout being stored while this webhook is processed must not be lost.
+        using var _ = await invoiceLocks.LockAsync(invoiceId, cancellationToken);
+
         var entity = await invoiceRepository.GetInvoice(invoiceId);
         if (entity is null)
         {
@@ -506,6 +539,13 @@ public class DepixService(
             ? new DePixPaymentMethodDetails()
             : handler.ParsePaymentPromptDetails(pixPrompt.Details) as DePixPaymentMethodDetails ??
               new DePixPaymentMethodDetails();
+
+        if (!WebhookApplies(details, data.Id, data.Status))
+        {
+            logger.LogInformation("DePix webhook: ignoring status {Status} of superseded checkout {CheckoutId} on invoice {InvoiceId} (current checkout {Current})",
+                data.Status, data.Id, invoiceId, details.CheckoutId);
+            return;
+        }
 
         if (data.Status is not null) details.Status = data.Status;
         if (data.Amount is not null) details.Amount = data.Amount;
@@ -654,7 +694,8 @@ public class DepixService(
             return new EffectivePixConfig(
                 DepixConfigSource.Store,
                 storeCfg.EncryptedApiKey,
-                storeCfg.EncryptedWebhookSecret);
+                storeCfg.EncryptedWebhookSecret,
+                storeCfg.WebhookBaseUrl);
         }
 
         var serverCfg = await GetServerConfigAsync();
@@ -663,7 +704,8 @@ public class DepixService(
             return new EffectivePixConfig(
                 DepixConfigSource.Server,
                 serverCfg.EncryptedApiKey,
-                serverCfg.EncryptedWebhookSecret);
+                serverCfg.EncryptedWebhookSecret,
+                serverCfg.WebhookBaseUrl);
         }
 
         return new EffectivePixConfig(

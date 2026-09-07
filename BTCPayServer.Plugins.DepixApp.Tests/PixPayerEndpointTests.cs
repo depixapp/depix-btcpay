@@ -11,6 +11,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using BTCPayServer.Client.Models;
 using BTCPayServer.Data;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.DepixApp.Services;
@@ -150,6 +151,48 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
 
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
+    public async Task PayerEndpoint_FallsBackToTheCallbackRecordedAtCreation_WhenSettingsPredateThePin()
+    {
+        await using var api = await StubDepixApi.StartAsync();
+        var recorded = "https://older.example/depix/webhooks/deposit/legacy";
+        var invoiceId = await CreateInvoiceAwaitingPayerAsync(pinBaseUrl: false, recordedCallbackUrl: recorded);
+
+        var (status, body) = await PostPayerAsync(invoiceId, "52998224725", forwardedHost: "attacker.example");
+        Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
+        Assert.Equal(recorded, Assert.Single(api.Requests)["callback_url"]?.ToString());
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task PayerEndpoint_RefusesToCreateACheckout_WithoutAnyKnownWebhookUrl()
+    {
+        await using var api = await StubDepixApi.StartAsync();
+        var invoiceId = await CreateInvoiceAwaitingPayerAsync(pinBaseUrl: false, recordedCallbackUrl: null);
+
+        var (status, body) = await PostPayerAsync(invoiceId, "52998224725");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.Equal(PixActivationService.GenericPayerError, body["message"]?.ToString());
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task PixSettingsPage_PinsThePublicBaseUrl_ForSettingsSavedByAnOlderVersion()
+    {
+        await InitializeStoreOwnerAsync();
+        await SeedValidStorePixConfigAsync(isEnabled: true, webhookBaseUrl: null);
+
+        await GoToPixSettingsAsync();
+        await Page.Locator("#ApiKey").WaitForAsync();
+
+        var storeRepository = Server.PayTester.GetService<StoreRepository>();
+        var store = await storeRepository.FindStore(Tester.StoreId!);
+        var config = store!.GetPaymentMethodConfigs()[PixPaymentMethodId];
+        Assert.Equal(Server.PayTester.ServerUri.ToString().TrimEnd('/'), config["webhookBaseUrl"]?.ToString());
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
     public async Task CheckoutPage_AsksForPayerDocument_WhenQrNotCreatedYet()
     {
         var invoiceId = await CreateInvoiceAwaitingPayerAsync();
@@ -203,11 +246,28 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
             ["pixPayload"] = "000201new"
         }, destination: "000201new");
 
-        var body = JsonSerializer.Serialize(new
+        // The replaced checkout expiring must not touch an invoice whose current QR is live.
+        await PostWebhookAsync(new { id = oldCheckoutId, status = "expired", amount = 1000 });
+        await Task.Delay(1500);
+        Assert.Null((await GetPixPromptAsync(invoiceId)).Details?["status"]?.ToString());
+        var invoiceRepo = Server.PayTester.GetService<InvoiceRepository>();
+        Assert.Equal(InvoiceStatus.New, (await invoiceRepo.GetInvoice(invoiceId))!.Status);
+
+        // Its payment, however, is money for this invoice.
+        await PostWebhookAsync(new { id = oldCheckoutId, status = "completed", amount = 1000 });
+        string? pixStatus = null;
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline && pixStatus != "completed")
         {
-            @event = "checkout.completed",
-            data = new { id = oldCheckoutId, status = "completed", amount = 1000 }
-        });
+            await Task.Delay(500);
+            pixStatus = (await GetPixPromptAsync(invoiceId)).Details?["status"]?.ToString();
+        }
+        Assert.Equal("completed", pixStatus);
+    }
+
+    private async Task PostWebhookAsync(object data)
+    {
+        var body = JsonSerializer.Serialize(new { @event = "checkout.updated", data });
         using var http = new HttpClient();
         using var request = new HttpRequestMessage(HttpMethod.Post,
             new Uri(Server.PayTester.ServerUri, $"depix/webhooks/deposit/{Tester.StoreId}"))
@@ -217,15 +277,6 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         request.Headers.Add("X-DePix-Signature", BuildHmacSignature(body, "whsec_fixture_secret_value"));
         var response = await http.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-
-        string? pixStatus = null;
-        var deadline = DateTime.UtcNow.AddSeconds(15);
-        while (DateTime.UtcNow < deadline && pixStatus != "completed")
-        {
-            await Task.Delay(500);
-            pixStatus = (await GetPixPromptAsync(invoiceId)).Details?["status"]?.ToString();
-        }
-        Assert.Equal("completed", pixStatus);
     }
 
     /// <summary>
@@ -261,27 +312,29 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    // Store with Pix enabled and an invoice whose PIX prompt has no checkout yet — the
-    // state ConfigurePrompt leaves when the invoice metadata carries no payer document.
-    private async Task<string> CreateInvoiceAwaitingPayerAsync(string? apiKey = null, string? webhookSecret = null)
+    private const string PinnedBaseUrl = "https://merchant.example";
+
+    // Store with Pix enabled (public base URL pinned in its settings) and an invoice whose
+    // PIX prompt has no checkout yet — the state ConfigurePrompt leaves when the invoice
+    // metadata carries no payer document.
+    private async Task<string> CreateInvoiceAwaitingPayerAsync(string? apiKey = null, string? webhookSecret = null, bool pinBaseUrl = true, string? recordedCallbackUrl = null)
     {
         await InitializeStoreOwnerAsync();
         await Tester.AddDerivationScheme();
         var invoiceId = await Tester.CreateInvoice(10m, "USD");
         if (apiKey is null || webhookSecret is null)
-            await SeedValidStorePixConfigAsync(isEnabled: true);
+            await SeedValidStorePixConfigAsync(isEnabled: true, webhookBaseUrl: pinBaseUrl ? PinnedBaseUrl : null);
         else
             await SeedStorePixConfigWithCredentialsAsync(apiKey, webhookSecret);
-        await InjectPixPromptAsync(invoiceId, new JsonObject
-        {
-            ["isTestMode"] = true,
-            ["callbackUrl"] = ExpectedCallbackUrl()
-        }, destination: null);
+        var details = new JsonObject { ["isTestMode"] = true };
+        if (recordedCallbackUrl is not null)
+            details["callbackUrl"] = recordedCallbackUrl;
+        await InjectPixPromptAsync(invoiceId, details, destination: null);
         return invoiceId;
     }
 
     private string ExpectedCallbackUrl()
-        => $"https://merchant.example/depix/webhooks/deposit/{Tester.StoreId}";
+        => $"{PinnedBaseUrl}/depix/webhooks/deposit/{Tester.StoreId}";
 
     private async Task<(HttpStatusCode Status, JsonNode Body)> PostPayerAsync(string invoiceId, string taxNumber, string? forwardedHost = null)
     {

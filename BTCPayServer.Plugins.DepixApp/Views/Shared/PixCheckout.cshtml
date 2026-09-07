@@ -130,6 +130,8 @@
         methods: {
             // The server hides an expired QR on the next model refresh; without this the
             // page would only refresh on a websocket event, which expiry does not raise.
+            // If the server still reports the same expiry after a refresh (clock skew), the
+            // watcher does not fire again, so the callback reschedules itself with a floor.
             scheduleRefreshAtExpiry: function (expiresAt) {
                 if (this.expiryTimer) {
                     clearTimeout(this.expiryTimer);
@@ -137,11 +139,13 @@
                 }
                 var expiry = expiresAt ? Date.parse(expiresAt) : NaN;
                 if (isNaN(expiry)) return;
-                var delay = Math.max(0, expiry - Date.now()) + 1000;
+                var delay = Math.max(5000, expiry - Date.now() + 1000);
                 var self = this;
                 this.expiryTimer = setTimeout(function () {
                     self.expiryTimer = null;
-                    self.$root.fetchData();
+                    Promise.resolve(self.$root.fetchData()).then(function () {
+                        if (self.expiryTimer === null) self.scheduleRefreshAtExpiry(self.model.pixExpiresAt);
+                    });
                 }, delay);
             },
             startChangingPayer: function () {

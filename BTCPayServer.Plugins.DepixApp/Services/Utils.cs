@@ -8,12 +8,22 @@ namespace BTCPayServer.Plugins.DepixApp.Services;
 
 public static class Utils
 {
+    /// <summary>
+    /// Origin of <paramref name="req"/> including BTCPay's path base, without a trailing
+    /// slash: what the settings pages pin as the webhook base URL.
+    /// </summary>
+    public static string PublicBaseUrl(HttpRequest req)
+        => $"{req.Scheme}://{req.Host}{req.PathBase}".TrimEnd('/');
+
     public static string BuildWebhookUrl(HttpRequest req, string? storeId = null)
+        => BuildWebhookUrl(PublicBaseUrl(req), storeId);
+
+    public static string BuildWebhookUrl(string baseUrl, string? storeId = null)
     {
-        var baseUrl = $"{req.Scheme}://{req.Host}";
+        var root = baseUrl.TrimEnd('/');
         return storeId is null
-            ? $"{baseUrl}/depix/webhooks/deposit"
-            : $"{baseUrl}/depix/webhooks/deposit/{storeId}";
+            ? $"{root}/depix/webhooks/deposit"
+            : $"{root}/depix/webhooks/deposit/{storeId}";
     }
 
     public static string ComputeSecretHash(string secretPlain)
