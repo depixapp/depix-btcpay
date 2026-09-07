@@ -24,14 +24,20 @@ public class PixServerSettingsController(
     {
         var cfg = await settingsRepository.GetSettingAsync<PixServerConfig>() ?? new PixServerConfig();
 
-        var webhookUrl = Utils.BuildWebhookUrl(Request);
+        var requestBaseUrl = Utils.PublicBaseUrl(Request);
+        var requestIsPublic = Utils.IsPublicBaseUrl(requestBaseUrl);
 
-        // Settings saved by an older version carry no base URL; pin it on this admin visit.
-        if (!string.IsNullOrEmpty(cfg.EncryptedApiKey) && string.IsNullOrEmpty(cfg.WebhookBaseUrl))
+        // Settings saved by an older version carry no base URL; pin it on this admin visit,
+        // but only an address the DePix API can reach.
+        if (!string.IsNullOrEmpty(cfg.EncryptedApiKey) && string.IsNullOrEmpty(cfg.WebhookBaseUrl) && requestIsPublic)
         {
-            cfg.WebhookBaseUrl = Utils.PublicBaseUrl(Request);
+            cfg.WebhookBaseUrl = requestBaseUrl;
             await settingsRepository.UpdateSetting(cfg);
         }
+
+        var pinnedWebhookUrl = string.IsNullOrWhiteSpace(cfg.WebhookBaseUrl) ? null : Utils.BuildWebhookUrl(cfg.WebhookBaseUrl);
+        var requestWebhookUrl = Utils.BuildWebhookUrl(Request);
+        var webhookUrl = pinnedWebhookUrl ?? requestWebhookUrl;
 
         var maskedApiKey = "";
         if (!string.IsNullOrEmpty(cfg.EncryptedApiKey))
@@ -63,6 +69,10 @@ public class PixServerSettingsController(
             ApiKey = maskedApiKey,
             WebhookSecret = "",
             WebhookUrl = webhookUrl,
+            WebhookUrlPinned = pinnedWebhookUrl is not null,
+            WebhookUrlFromRequest = pinnedWebhookUrl is not null && pinnedWebhookUrl != requestWebhookUrl ? requestWebhookUrl : null,
+            PublicUrlMissing = pinnedWebhookUrl is null && !requestIsPublic,
+            RequestBaseUrl = requestBaseUrl,
             WebhookSecretDisplay = webhookSecretDisplay,
             ApiKeyConfigured = apiKeyConfigured,
             IsServerCfgValid = isServerCfgValid,
@@ -106,7 +116,9 @@ public class PixServerSettingsController(
             return RedirectToAction(nameof(PixServerSettings));
         }
 
-        cfg.WebhookBaseUrl = Utils.PublicBaseUrl(Request);
+        var requestBaseUrl = Utils.PublicBaseUrl(Request);
+        if (Utils.IsPublicBaseUrl(requestBaseUrl))
+            cfg.WebhookBaseUrl = requestBaseUrl;
         await settingsRepository.UpdateSetting(cfg);
 
         TempData[WellKnownTempData.SuccessMessage] = "DePix server configuration applied";

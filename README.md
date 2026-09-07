@@ -32,7 +32,7 @@ An invalid document in the metadata is ignored (the reason is written to the inv
 
 ### Upgrading from 1.3.x
 
-Open **Wallets > Pix > Settings** once (or **Server Settings > Pix** if you use the server-level configuration). The plugin records your public URL there and uses it for webhook callbacks from then on, instead of the URL of whichever request created the invoice.
+Open **Wallets > Pix > Settings** once **through your public HTTPS address** (or **Server Settings > Pix** if you use the server-level configuration). The plugin records that address and builds webhook callbacks from it from then on, instead of the address of whichever request created the invoice. A visit through `localhost`, a LAN name, an SSH tunnel or the Tor hidden service is not recorded, and the page says so.
 
 ## Requirements
 

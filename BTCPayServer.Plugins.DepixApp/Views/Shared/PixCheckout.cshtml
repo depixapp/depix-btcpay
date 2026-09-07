@@ -132,20 +132,25 @@
             // page would only refresh on a websocket event, which expiry does not raise.
             // If the server still reports the same expiry after a refresh (clock skew), the
             // watcher does not fire again, so the callback reschedules itself with a floor.
-            scheduleRefreshAtExpiry: function (expiresAt) {
+            scheduleRefreshAtExpiry: function (expiresAt, retryFloor) {
                 if (this.expiryTimer) {
                     clearTimeout(this.expiryTimer);
                     this.expiryTimer = null;
                 }
                 var expiry = expiresAt ? Date.parse(expiresAt) : NaN;
                 if (isNaN(expiry)) return;
-                var delay = Math.max(5000, expiry - Date.now() + 1000);
+                var floor = retryFloor || 5000;
+                var delay = Math.max(floor, expiry - Date.now() + 1000);
                 var self = this;
                 this.expiryTimer = setTimeout(function () {
                     self.expiryTimer = null;
-                    Promise.resolve(self.$root.fetchData()).then(function () {
-                        if (self.expiryTimer === null) self.scheduleRefreshAtExpiry(self.model.pixExpiresAt);
-                    });
+                    Promise.resolve()
+                        .then(function () { return self.$root.fetchData(); })
+                        .then(null, function () { /* transient failure: try again below */ })
+                        .then(function () {
+                            if (self.expiryTimer === null)
+                                self.scheduleRefreshAtExpiry(self.model.pixExpiresAt, Math.min(floor * 2, 60000));
+                        });
                 }, delay);
             },
             startChangingPayer: function () {
