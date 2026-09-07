@@ -32,15 +32,20 @@ public class PixController(
     {
         var pmid = DePixPlugin.PixPmid;
         var cfg = StoreData.GetPaymentMethodConfig<PixPaymentMethodConfig>(pmid, handlers);
-        var webhookUrl = Utils.BuildWebhookUrl(Request, StoreData.Id);
+        var requestBaseUrl = Utils.PublicBaseUrl(Request);
+        var requestIsPublic = Utils.IsPublicBaseUrl(requestBaseUrl);
 
         // Settings saved by an older version carry no base URL; pin it on this authenticated
-        // visit so callbacks stop depending on whichever request creates the invoice.
-        if (cfg is not null && string.IsNullOrEmpty(cfg.WebhookBaseUrl))
+        // visit so callbacks stop depending on whichever request creates the invoice — but
+        // only an address the DePix API can reach, never a tunnel, LAN name or onion service.
+        if (cfg is not null && string.IsNullOrEmpty(cfg.WebhookBaseUrl) && requestIsPublic)
         {
-            cfg.WebhookBaseUrl = Utils.PublicBaseUrl(Request);
-            StoreData.SetPaymentMethodConfig(handlers[pmid], cfg);
-            await storeRepository.UpdateStore(StoreData);
+            var store = await storeRepository.FindStore(StoreData.Id) ?? StoreData;
+            var fresh = store.GetPaymentMethodConfig<PixPaymentMethodConfig>(pmid, handlers) ?? cfg;
+            fresh.WebhookBaseUrl = requestBaseUrl;
+            store.SetPaymentMethodConfig(handlers[pmid], fresh);
+            await storeRepository.UpdateStore(store);
+            cfg.WebhookBaseUrl = requestBaseUrl;
         }
 
         var serverCfg = await depixService.GetServerConfigAsync();
@@ -48,6 +53,10 @@ public class PixController(
         var isStoreCfgValid = DepixService.IsConfigValid(cfg?.EncryptedApiKey, cfg?.EncryptedWebhookSecret);
         var effectiveCfg = await depixService.GetEffectiveConfigAsync(cfg);
         var effectiveUsesServer = effectiveCfg.Source == DepixService.DepixConfigSource.Server;
+
+        var pinnedWebhookUrl = DepixService.ResolveCallbackUrl(effectiveCfg, StoreData.Id);
+        var requestWebhookUrl = Utils.BuildWebhookUrl(Request, StoreData.Id);
+        var webhookUrl = pinnedWebhookUrl ?? requestWebhookUrl;
 
         var maskedApiKey = "";
         if (!string.IsNullOrEmpty(cfg?.EncryptedApiKey))
@@ -79,6 +88,10 @@ public class PixController(
             ApiKey = maskedApiKey,
             WebhookSecret = "",
             WebhookUrl = webhookUrl,
+            WebhookUrlPinned = pinnedWebhookUrl is not null,
+            WebhookUrlFromRequest = pinnedWebhookUrl is not null && pinnedWebhookUrl != requestWebhookUrl ? requestWebhookUrl : null,
+            PublicUrlMissing = pinnedWebhookUrl is null && !requestIsPublic,
+            RequestBaseUrl = requestBaseUrl,
             WebhookSecretDisplay = webhookSecretDisplay,
             IsStoreCfgValid = isStoreCfgValid,
             IsServerCfgValid = isServerCfgValid,
@@ -127,7 +140,9 @@ public class PixController(
                 "Cannot enable DePix: neither store nor server configuration is complete (API key + webhook secret).";
 
         cfg.IsEnabled = willEnable;
-        cfg.WebhookBaseUrl = Utils.PublicBaseUrl(Request);
+        var requestBaseUrl = Utils.PublicBaseUrl(Request);
+        if (Utils.IsPublicBaseUrl(requestBaseUrl))
+            cfg.WebhookBaseUrl = requestBaseUrl;
         store.SetPaymentMethodConfig(handlers[pmid], cfg);
         blob.SetExcluded(pmid, !willEnable);
         store.SetStoreBlob(blob);

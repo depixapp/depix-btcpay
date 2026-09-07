@@ -118,7 +118,7 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
             config.Value<bool?>("isEnabled") ?? config.Value<bool?>("IsEnabled") ?? false);
     }
 
-    protected async Task SeedValidServerPixConfigAsync()
+    protected async Task SeedValidServerPixConfigAsync(string? webhookBaseUrl = null)
     {
         var settingsRepository = Server.PayTester.GetService<ISettingsRepository>();
         var pluginAssembly = GetPluginRuntimeAssembly();
@@ -129,6 +129,8 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
 
         configType.GetProperty("EncryptedApiKey")!.SetValue(config, ProtectSecret("fixture-server-api-key"));
         configType.GetProperty("EncryptedWebhookSecret")!.SetValue(config, ProtectSecret("whsec_fixture_server_secret"));
+        if (webhookBaseUrl is not null)
+            configType.GetProperty("WebhookBaseUrl")!.SetValue(config, webhookBaseUrl);
 
         var updateMethod = settingsRepository.GetType()
             .GetMethods(BindingFlags.Instance | BindingFlags.Public)

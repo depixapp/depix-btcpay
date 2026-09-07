@@ -175,20 +175,48 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         Assert.Empty(api.Requests);
     }
 
+    // The test server is reached over http://127.0.0.1, which the DePix API could never call
+    // back, so the page must refuse to record it and say so.
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
-    public async Task PixSettingsPage_PinsThePublicBaseUrl_ForSettingsSavedByAnOlderVersion()
+    public async Task PixSettingsPage_DoesNotPinALocalAddress_AndSaysSo()
     {
         await InitializeStoreOwnerAsync();
         await SeedValidStorePixConfigAsync(isEnabled: true, webhookBaseUrl: null);
 
         await GoToPixSettingsAsync();
-        await Page.Locator("#ApiKey").WaitForAsync();
+        await Page.Locator("#pix-public-url-warning").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
 
         var storeRepository = Server.PayTester.GetService<StoreRepository>();
         var store = await storeRepository.FindStore(Tester.StoreId!);
         var config = store!.GetPaymentMethodConfigs()[PixPaymentMethodId];
-        Assert.Equal(Server.PayTester.ServerUri.ToString().TrimEnd('/'), config["webhookBaseUrl"]?.ToString());
+        Assert.Null(config["webhookBaseUrl"]?.ToString());
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task PixSettingsPage_ShowsThePinnedWebhookUrl_AndFlagsADifferentVisitAddress()
+    {
+        await InitializeStoreOwnerAsync();
+        await SeedValidStorePixConfigAsync(isEnabled: true, webhookBaseUrl: PinnedBaseUrl);
+
+        await GoToPixSettingsAsync();
+        await Page.Locator("#pix-webhook-url-mismatch").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        Assert.Equal(ExpectedCallbackUrl(), await Page.Locator("#WebhookUrl").InputValueAsync());
+        Assert.False(await Page.Locator("#pix-public-url-warning").IsVisibleAsync());
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task PayerEndpoint_UsesTheServerPinnedBase_WhenTheStoreNeverPinnedOne()
+    {
+        await using var api = await StubDepixApi.StartAsync();
+        var invoiceId = await CreateInvoiceAwaitingPayerAsync(pinBaseUrl: false);
+        await SeedValidServerPixConfigAsync(webhookBaseUrl: "https://admin.example");
+
+        var (status, body) = await PostPayerAsync(invoiceId, "52998224725", forwardedHost: "attacker.example");
+        Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
+        Assert.Equal($"https://admin.example/depix/webhooks/deposit/{Tester.StoreId}", Assert.Single(api.Requests)["callback_url"]?.ToString());
     }
 
     [Fact(Timeout = TestUtils.TestTimeout)]

@@ -223,7 +223,7 @@ public class DepixService(
         var client = httpClientFactory.CreateClient();
         var baseUrl = ApiBaseUrl();
         var configured = Environment.GetEnvironmentVariable("DEPIX_API_BASE_URL");
-        if (!string.IsNullOrWhiteSpace(configured) && baseUrl == DefaultApiBaseUrl)
+        if (!string.IsNullOrWhiteSpace(configured) && baseUrl != (configured.EndsWith('/') ? configured : configured + "/"))
             logger.LogError("DePix: DEPIX_API_BASE_URL is not an absolute http(s) URL, using {Default}", DefaultApiBaseUrl);
         client.BaseAddress = new Uri(baseUrl);
         client.Timeout = TimeSpan.FromSeconds(15);
@@ -400,6 +400,7 @@ public class DepixService(
                       (
                           "Id" ILIKE '%' || @search || '%'
                           OR ("Blob2"->'prompts'->'PIX'->'details'->>'checkoutId') ILIKE '%' || @search || '%'
+                          OR ("Blob2"->'prompts'->'PIX'->'details'->'previousCheckoutIds')::text ILIKE '%' || @search || '%'
                           OR ("Blob2"->'prompts'->'PIX'->'details'->>'depixAddress') ILIKE '%' || @search || '%'
                       )
                       """);
@@ -500,6 +501,11 @@ public class DepixService(
     /// </summary>
     public static bool WebhookApplies(DePixPaymentMethodDetails details, string? checkoutId, string? status)
     {
+        // Once the payer paid (possibly a replaced QR), the current QR running out of time
+        // says nothing about the money; a cancellation still does.
+        if (PixActivationService.IsPaid(details.Status)
+            && DepixStatusExtensions.TryParse(status, out var parsed) && parsed == DepixStatus.Expired)
+            return false;
         if (string.IsNullOrEmpty(details.CheckoutId) || details.CheckoutId == checkoutId)
             return true;
         return PixActivationService.IsPaid(status);
@@ -689,16 +695,17 @@ public class DepixService(
     /// <returns>The effective configuration</returns>
     public async Task<EffectivePixConfig> GetEffectiveConfigAsync(PixPaymentMethodConfig? storeCfg)
     {
+        var serverCfg = await GetServerConfigAsync();
         if (storeCfg is not null && IsConfigValid(storeCfg.EncryptedApiKey, storeCfg.EncryptedWebhookSecret))
         {
+            // The public address is the server's, so a store that never pinned one borrows the admin's.
             return new EffectivePixConfig(
                 DepixConfigSource.Store,
                 storeCfg.EncryptedApiKey,
                 storeCfg.EncryptedWebhookSecret,
-                storeCfg.WebhookBaseUrl);
+                string.IsNullOrWhiteSpace(storeCfg.WebhookBaseUrl) ? serverCfg.WebhookBaseUrl : storeCfg.WebhookBaseUrl);
         }
 
-        var serverCfg = await GetServerConfigAsync();
         if (IsConfigValid(serverCfg.EncryptedApiKey, serverCfg.EncryptedWebhookSecret))
         {
             return new EffectivePixConfig(

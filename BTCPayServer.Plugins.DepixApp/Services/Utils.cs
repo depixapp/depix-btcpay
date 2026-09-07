@@ -15,6 +15,45 @@ public static class Utils
     public static string PublicBaseUrl(HttpRequest req)
         => $"{req.Scheme}://{req.Host}{req.PathBase}".TrimEnd('/');
 
+    /// <summary>
+    /// Reports whether <paramref name="baseUrl"/> is one the DePix API could call back:
+    /// https, and a host that is neither loopback, private, link-local, single-label nor a
+    /// Tor/mDNS name. An admin browsing BTCPay through a tunnel or the onion service must not
+    /// pin that address for webhooks.
+    /// </summary>
+    public static bool IsPublicBaseUrl(string? baseUrl)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            return false;
+        var host = uri.Host.TrimEnd('.').ToLowerInvariant();
+        if (host.Length == 0 || host == "localhost")
+            return false;
+        if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var ip))
+            return !IsPrivateOrLocal(ip);
+        if (!host.Contains('.'))
+            return false;
+        foreach (var suffix in new[] { ".localhost", ".onion", ".local", ".internal", ".lan", ".home", ".home.arpa", ".test" })
+            if (host.EndsWith(suffix, StringComparison.Ordinal))
+                return false;
+        return true;
+    }
+
+    private static bool IsPrivateOrLocal(System.Net.IPAddress ip)
+    {
+        if (System.Net.IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6SiteLocal)
+            return true;
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 10
+            || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+            || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 169 && b[1] == 254)
+            || b[0] == 0;
+    }
+
     public static string BuildWebhookUrl(HttpRequest req, string? storeId = null)
         => BuildWebhookUrl(PublicBaseUrl(req), storeId);
 

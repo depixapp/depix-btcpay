@@ -72,6 +72,22 @@
                             Copy this webhook URL and paste it in the DePix App: Menu → Meu Negócio → Dados do Negócio → Configurações avançadas → Callback URL.
                         </p>
 
+                        @if (Model.PublicUrlMissing)
+                        {
+                            <div class="alert alert-warning" id="pix-public-url-warning">
+                                You are viewing BTCPay through <code>@Model.RequestBaseUrl</code>, which does not look like a public HTTPS address,
+                                so it was not recorded for webhooks. Open this page once through your public address; until then each
+                                invoice's webhook uses the address of the request that created it.
+                            </div>
+                        }
+                        else if (Model.WebhookUrlFromRequest is not null)
+                        {
+                            <div class="alert alert-info" id="pix-webhook-url-mismatch">
+                                Webhooks use the recorded address below. This visit came through <code>@Model.WebhookUrlFromRequest</code>;
+                                to record that one instead, click Save while on your public HTTPS address.
+                            </div>
+                        }
+
                         <div class="form-group mb-3">
                             <label asp-for="WebhookUrl">Webhook URL</label>
                             <div class="input-group">

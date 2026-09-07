@@ -48,6 +48,55 @@ public class SupersededCheckoutWebhookTests
     {
         Assert.True(DepixService.WebhookApplies(new DePixPaymentMethodDetails(), "qr_legacy", "expired"));
     }
+
+    // The payer paid QR1, corrected the document meanwhile and got QR2: QR2 running out of
+    // time must not turn a paying invoice into an expired one.
+    [Theory]
+    [InlineData("processing")]
+    [InlineData("approved")]
+    [InlineData("completed")]
+    public void Current_checkout_expiry_never_overrides_a_paid_status(string paidStatus)
+    {
+        var paid = new DePixPaymentMethodDetails { CheckoutId = "chk_new", Status = paidStatus };
+
+        Assert.False(DepixService.WebhookApplies(paid, "chk_new", "expired"));
+        Assert.True(DepixService.WebhookApplies(paid, "chk_new", "completed"));
+        Assert.True(DepixService.WebhookApplies(paid, "chk_new", "cancelled"));
+    }
+}
+
+public class PublicBaseUrlTests
+{
+    [Theory]
+    [InlineData("https://btcpay.example")]
+    [InlineData("https://btcpay.example/")]
+    [InlineData("https://shop.btcpay.example.com/btcpay")]
+    [InlineData("https://203.0.113.10")]
+    public void Public_https_addresses_can_be_pinned(string baseUrl)
+    {
+        Assert.True(Utils.IsPublicBaseUrl(baseUrl));
+    }
+
+    [Theory]
+    [InlineData("http://btcpay.example")]
+    [InlineData("https://localhost:23000")]
+    [InlineData("https://127.0.0.1:23000")]
+    [InlineData("https://[::1]")]
+    [InlineData("https://10.0.0.5")]
+    [InlineData("https://192.168.1.20")]
+    [InlineData("https://172.20.0.3")]
+    [InlineData("https://btcpay")]
+    [InlineData("https://btcpay.local")]
+    [InlineData("https://btcpay.lan")]
+    [InlineData("https://abcdefghijklmnop.onion")]
+    [InlineData("https://btcpay.home.arpa")]
+    [InlineData("")]
+    [InlineData(null)]
+    [InlineData("not a url")]
+    public void Tunnels_lan_names_and_onion_services_are_not_pinned(string? baseUrl)
+    {
+        Assert.False(Utils.IsPublicBaseUrl(baseUrl));
+    }
 }
 
 public class CallbackUrlTests
@@ -79,6 +128,15 @@ public class CallbackUrlTests
         Assert.Null(DepixService.ResolveCallbackUrl(config, "store1"));
     }
 
+}
+
+/// <summary>
+/// These mutate the process-wide DEPIX_API_BASE_URL the plugin reads on every client, so they
+/// run in the same non-parallel collection as the Playwright tests that point it at a stub.
+/// </summary>
+[Collection(SharedPluginTestCollection.CollectionName)]
+public class ApiBaseUrlEnvTests
+{
     [Theory]
     [InlineData("not a url")]
     [InlineData("ftp://x/")]

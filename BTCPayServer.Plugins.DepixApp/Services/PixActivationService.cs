@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
@@ -243,7 +244,7 @@ public class PixActivationService(
         if (IsPaid(freshDetails.Status))
         {
             // Not shown, but still remembered: a payment on it would find the invoice.
-            freshDetails.PreviousCheckoutIds ??= new System.Collections.Generic.List<string>();
+            freshDetails.PreviousCheckoutIds ??= new List<string>();
             freshDetails.PreviousCheckoutIds.Add(checkout.Id);
             freshPrompt.Details = JToken.FromObject(freshDetails, handler.Serializer);
             await invoiceRepository.UpdatePrompt(invoice.Id, freshPrompt);
