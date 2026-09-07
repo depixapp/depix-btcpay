@@ -93,6 +93,20 @@ public class PixActivationTests
         Assert.Equal(PixActivationService.GenericPayerError, message);
     }
 
+    [Theory]
+    [InlineData(502, "null")]
+    [InlineData(502, "[]")]
+    [InlineData(502, "\"Bad Gateway\"")]
+    [InlineData(502, "42")]
+    [InlineData(400, "{\"error\":\"validation_error\",\"response\":\"oops\"}")]
+    [InlineData(400, "{\"error\":{\"code\":\"validation_error\"},\"response\":{\"errors\":[\"payer_tax_number\"]}}")]
+    public void Non_object_json_bodies_get_the_generic_message_instead_of_throwing(int status, string body)
+    {
+        var message = PixActivationService.PayerFacingMessage(new DepixApiException(status, body));
+
+        Assert.Equal(PixActivationService.GenericPayerError, message);
+    }
+
     // ── tax number supplied by the integrator through invoice metadata ──────────
 
     [Theory]
@@ -168,6 +182,19 @@ public class PixActivationTests
     public void No_checkout_yet_is_not_live()
     {
         Assert.False(PixActivationService.HasLiveCheckout(new DePixPaymentMethodDetails(), DateTimeOffset.UtcNow));
+    }
+
+    [Theory]
+    [InlineData("processing", true)]
+    [InlineData("approved", true)]
+    [InlineData("completed", true)]
+    [InlineData("pending", false)]
+    [InlineData("expired", false)]
+    [InlineData(null, false)]
+    [InlineData("weird", false)]
+    public void IsPaid_recognises_only_post_payment_statuses(string? status, bool expected)
+    {
+        Assert.Equal(expected, PixActivationService.IsPaid(status));
     }
 
     [Fact]

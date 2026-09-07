@@ -71,3 +71,26 @@ public class TaxNumberTests
         Assert.Equal("Informe o CPF ou CNPJ.", result.Error);
     }
 }
+
+public class TaxNumberDisplayTests
+{
+    [Theory]
+    [InlineData("52998224725", "***.982.247-**")]
+    [InlineData("11222333000181", "**.222.333/0001-**")]
+    [InlineData("12ABC34501DE35", "**.ABC.345/01DE-**")]
+    public void Mask_keeps_enough_to_recognise_the_document(string normalized, string expected)
+    {
+        Assert.Equal(expected, TaxNumber.Mask(normalized));
+    }
+
+    [Fact]
+    public void Fingerprint_is_stable_and_does_not_contain_the_document()
+    {
+        var a = TaxNumber.Fingerprint("52998224725");
+
+        Assert.Equal(a, TaxNumber.Fingerprint("52998224725"));
+        Assert.NotEqual(a, TaxNumber.Fingerprint("11222333000181"));
+        Assert.DoesNotContain("52998224725", a);
+        Assert.Equal(64, a.Length);
+    }
+}

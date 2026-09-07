@@ -89,7 +89,10 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException(
                 $"Amount R$ {amountInBrl:F2} exceeds the Pix maximum of R$ {DepixService.MaxAmountBrl:F2}");
 
-        // Wrap plugin exceptions so BTCPay treats a missing Liquid wallet as "method unavailable" rather than a hard error.
+        // The address is only recorded (funds settle to the merchant's DePix App account), but
+        // reserving it here keeps a missing Liquid wallet surfacing at invoice creation as
+        // "method unavailable" rather than as a failure in front of the payer. Every invoice
+        // offering Pix reserved one before this change too.
         string address;
         try
         {
@@ -103,7 +106,11 @@ public class PixPaymentMethodHandler(
         var details = new DePixPaymentMethodDetails
         {
             DepixAddress = address,
-            IsTestMode = apiKey.StartsWith("sk_test_", StringComparison.Ordinal)
+            IsTestMode = apiKey.StartsWith("sk_test_", StringComparison.Ordinal),
+            // Captured now, from the merchant's own request: the checkout is usually created
+            // later from the payer's anonymous request, whose host must not decide where the
+            // settlement webhook goes.
+            CallbackUrl = BuildCallbackUrl(store.Id)
         };
 
         var taxNumber = PayerTaxNumberFromMetadata(context.InvoiceEntity.Metadata, out var metadataError);
@@ -117,7 +124,7 @@ public class PixPaymentMethodHandler(
             var request = new DepixCheckoutRequest(
                 amountInCents,
                 $"BTCPay Invoice {context.InvoiceEntity.Id}",
-                BuildCallbackUrl(store.Id),
+                details.CallbackUrl,
                 taxNumber,
                 PixActivationService.ClampExpiresIn(context.InvoiceEntity.ExpirationTime - DateTimeOffset.UtcNow));
             try
@@ -125,12 +132,15 @@ public class PixPaymentMethodHandler(
                 using var client = depixService.CreateDepixClient(apiKey);
                 var checkout = await depixService.RequestCheckoutAsync(client, request, CancellationToken.None);
                 DepixService.ApplyCheckout(details, checkout);
+                details.PayerTaxNumberHash = TaxNumber.Fingerprint(taxNumber);
+                details.PayerTaxNumberMasked = TaxNumber.Mask(taxNumber);
+                details.CheckoutAttempts = 1;
                 context.Prompt.Destination = checkout.PixPayload;
             }
             catch (Exception ex) when (ex is DepixApiException or HttpRequestException or TaskCanceledException)
             {
                 // Not fatal for the invoice: the checkout page retries with the payer's own input.
-                var reason = ex is DepixApiException api ? $"HTTP {api.StatusCode}: {Truncate(api.Body, 300)}" : ex.Message;
+                var reason = ex is DepixApiException api ? $"HTTP {api.StatusCode}: {PixActivationService.Truncate(api.Body, 300)}" : ex.Message;
                 context.Logs.Write(
                     $"Could not create the Pix checkout with the payer tax number from the invoice metadata ({reason}); the payer will be asked for it at checkout.",
                     InvoiceEventData.EventSeverity.Warning);
@@ -171,9 +181,6 @@ public class PixPaymentMethodHandler(
             "Cannot build absolute webhook callback URL: no HTTP context available. " +
             "Ensure a canonical BTCPay Server URL is configured.");
     }
-
-    private static string Truncate(string value, int max)
-        => value.Length <= max ? value : value[..max];
 
     /// <summary>
     /// JSON serializer for the handler
@@ -230,8 +237,16 @@ public class DePixPaymentData
 public class DePixPaymentMethodDetails
 {
     public string? CheckoutId { get; set; }
-    /// <summary>Checkouts this invoice had before the current one (replaced after expiring).</summary>
+    /// <summary>Checkouts this invoice had before the current one (expired, or issued for another document).</summary>
     public List<string>? PreviousCheckoutIds { get; set; }
+    /// <summary>Where the DePix API must send this invoice's webhooks; fixed at invoice creation.</summary>
+    public string? CallbackUrl { get; set; }
+    /// <summary>Fingerprint of the document the current QR was issued for (see TaxNumber.Fingerprint).</summary>
+    public string? PayerTaxNumberHash { get; set; }
+    /// <summary>The same document masked for display next to the QR.</summary>
+    public string? PayerTaxNumberMasked { get; set; }
+    /// <summary>How many checkouts were created for this invoice, capped by PixActivationService.</summary>
+    public int CheckoutAttempts { get; set; }
     public string? PaymentUrl { get; set; }
     public string? PixPayload { get; set; }
     public string? ExpiresAt { get; set; }

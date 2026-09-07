@@ -1,15 +1,19 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Data;
 using BTCPayServer.Payments;
+using BTCPayServer.Plugins.DepixApp.Services;
 using BTCPayServer.Services.Invoices;
 using BTCPayServer.Services.Stores;
 using BTCPayServer.Tests;
@@ -29,14 +33,18 @@ namespace BTCPayServer.Plugins.DepixApp.Tests;
 ///
 /// ConfigurePrompt needs a Liquid wallet that the CI environment does not have, so the
 /// PIX prompt is written straight into the invoice blob, the same way
-/// <see cref="PixSandboxE2ETests"/> does.
+/// <see cref="PixSandboxE2ETests"/> does. Checkout creation runs against
+/// <see cref="StubDepixApi"/>, a local HTTP server standing in for the DePix API.
 /// </summary>
 [Collection(SharedPluginTestCollection.CollectionName)]
 public class PixPayerEndpointTests : PlaywrightBaseTest
 {
+    private readonly ITestOutputHelper _output;
+
     public PixPayerEndpointTests(SharedPluginTestFixture fixture, ITestOutputHelper output)
         : base(fixture, output)
     {
+        _output = output;
     }
 
     [Fact(Timeout = TestUtils.TestTimeout)]
@@ -69,6 +77,79 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
 
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
+    public async Task PayerEndpoint_CreatesCheckout_ReusesIt_ReplacesItForAnotherDocument_AndCaps()
+    {
+        await using var api = await StubDepixApi.StartAsync();
+        var invoiceId = await CreateInvoiceAwaitingPayerAsync();
+        var callbackUrl = ExpectedCallbackUrl();
+
+        // First document: a checkout is created with everything the API needs.
+        var (status, body) = await PostPayerAsync(invoiceId, "529.982.247-25");
+        Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
+        var request = Assert.Single(api.Requests);
+        Assert.Equal("52998224725", request["payer_tax_number"]?.ToString());
+        Assert.Equal(callbackUrl, request["callback_url"]?.ToString());
+        Assert.Equal(1000, request["amount"]?.GetValue<int>());
+        Assert.Contains(invoiceId, request["description"]?.ToString());
+        var expiresIn = request["expires_in"]?.GetValue<int>() ?? 0;
+        Assert.InRange(expiresIn, PixActivationService.MinExpiresInSeconds, PixActivationService.MaxExpiresInSeconds);
+
+        var prompt = await GetPixPromptAsync(invoiceId);
+        Assert.Equal("chk_stub_1", prompt.Details?["checkoutId"]?.ToString());
+        Assert.Equal("000201stub-1", prompt.Destination);
+        Assert.Equal(prompt.Destination, prompt.Details?["pixPayload"]?.ToString());
+        Assert.Equal("***.982.247-**", prompt.Details?["payerTaxNumberMasked"]?.ToString());
+        Assert.False(string.IsNullOrEmpty(prompt.Details?["payerTaxNumberHash"]?.ToString()));
+        Assert.DoesNotContain("52998224725", prompt.Details?.ToString());
+        Assert.Equal(1, prompt.Details?["checkoutAttempts"]?.Value<int>());
+
+        // Same document again: nothing new is created.
+        (status, _) = await PostPayerAsync(invoiceId, "52998224725");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Single(api.Requests);
+        Assert.Equal("chk_stub_1", (await GetPixPromptAsync(invoiceId)).Details?["checkoutId"]?.ToString());
+
+        // Another document replaces the QR, and a forged host on the request must not
+        // move the webhook: the callback URL was fixed at invoice creation.
+        (status, _) = await PostPayerAsync(invoiceId, "11.222.333/0001-81", forwardedHost: "attacker.example");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(2, api.Requests.Count);
+        Assert.Equal("11222333000181", api.Requests[1]["payer_tax_number"]?.ToString());
+        Assert.Equal(callbackUrl, api.Requests[1]["callback_url"]?.ToString());
+        prompt = await GetPixPromptAsync(invoiceId);
+        Assert.Equal("chk_stub_2", prompt.Details?["checkoutId"]?.ToString());
+        Assert.Equal("000201stub-2", prompt.Destination);
+        Assert.Equal("**.222.333/0001-**", prompt.Details?["payerTaxNumberMasked"]?.ToString());
+        Assert.Equal(new[] { "chk_stub_1" }, prompt.Details?["previousCheckoutIds"]?.Select(t => t.ToString()).ToArray());
+        Assert.Equal(2, prompt.Details?["checkoutAttempts"]?.Value<int>());
+
+        // Up to MaxCheckoutsPerInvoice QRs; the next document is refused without calling the API.
+        var lastCpf = "";
+        for (var attempt = 3; attempt <= PixActivationService.MaxCheckoutsPerInvoice; attempt++)
+        {
+            lastCpf = RandomCpf();
+            (status, _) = await PostPayerAsync(invoiceId, lastCpf);
+            Assert.Equal(HttpStatusCode.OK, status);
+            Assert.Equal(attempt, api.Requests.Count);
+        }
+        (status, body) = await PostPayerAsync(invoiceId, RandomCpf());
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("máximo de QR Codes", body["message"]?.ToString());
+        Assert.Equal(PixActivationService.MaxCheckoutsPerInvoice, api.Requests.Count);
+
+        // The page shows the QR with the document it was issued for, and lets the payer change it.
+        await Tester.GoToUrl($"/i/{invoiceId}/PIX");
+        await Page.Locator(".qr-container").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        Assert.False(await Page.Locator("#pix-tax-number").IsVisibleAsync());
+        Assert.Equal(TaxNumber.Mask(lastCpf), (await Page.Locator("#pix-payer-masked").TextContentAsync())?.Trim());
+        await Page.Locator("#pix-change-payer").ClickAsync();
+        await Page.Locator("#pix-tax-number").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await Page.Locator("#pix-cancel-change").ClickAsync();
+        await Page.Locator(".qr-container").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
     public async Task CheckoutPage_AsksForPayerDocument_WhenQrNotCreatedYet()
     {
         var invoiceId = await CreateInvoiceAwaitingPayerAsync();
@@ -85,6 +166,23 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         Assert.Equal("CPF inválido.", (await error.TextContentAsync())?.Trim());
         // The form stays so the payer can correct the document.
         Assert.True(await Page.Locator("#pix-tax-number").IsEnabledAsync());
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task CheckoutPage_ShowsQr_AfterTheDocumentIsSubmitted()
+    {
+        await using var api = await StubDepixApi.StartAsync();
+        var invoiceId = await CreateInvoiceAwaitingPayerAsync();
+
+        await Tester.GoToUrl($"/i/{invoiceId}/PIX");
+        await Page.Locator("#pix-tax-number").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await Page.Locator("#pix-tax-number").FillAsync("529.982.247-25");
+        await Page.Locator("#pix-generate-qr").ClickAsync();
+
+        await Page.Locator(".qr-container").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        Assert.Equal("***.982.247-**", (await Page.Locator("#pix-payer-masked").TextContentAsync())?.Trim());
+        Assert.Single(api.Requests);
     }
 
     [Fact(Timeout = TestUtils.TestTimeout)]
@@ -131,8 +229,9 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
     }
 
     /// <summary>
-    /// Real checkout creation against the sandbox. Skipped when DEPIX_TEST_API_KEY and
-    /// DEPIX_TEST_WEBHOOK_SECRET are not set.
+    /// Real checkout creation against the sandbox API. Skipped when DEPIX_TEST_API_KEY and
+    /// DEPIX_TEST_WEBHOOK_SECRET are not set; the stub-backed tests above cover the plugin
+    /// side without credentials.
     /// </summary>
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
@@ -141,7 +240,10 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         var apiKey = Environment.GetEnvironmentVariable("DEPIX_TEST_API_KEY");
         var webhookSecret = Environment.GetEnvironmentVariable("DEPIX_TEST_WEBHOOK_SECRET");
         if (string.IsNullOrEmpty(apiKey) || string.IsNullOrEmpty(webhookSecret))
-            return; // sandbox credentials not configured — skip silently
+        {
+            _output.WriteLine("SKIPPED: DEPIX_TEST_API_KEY / DEPIX_TEST_WEBHOOK_SECRET not set — no call to the sandbox API was made.");
+            return;
+        }
 
         var invoiceId = await CreateInvoiceAwaitingPayerAsync(apiKey, webhookSecret);
 
@@ -151,21 +253,10 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
 
         var prompt = await GetPixPromptAsync(invoiceId);
-        var checkoutId = prompt.Details?["checkoutId"]?.ToString();
-        Assert.StartsWith("chk_", checkoutId);
+        Assert.StartsWith("chk_", prompt.Details?["checkoutId"]?.ToString());
         Assert.False(string.IsNullOrEmpty(prompt.Destination));
         Assert.Equal(prompt.Destination, prompt.Details?["pixPayload"]?.ToString());
         Assert.False(string.IsNullOrEmpty(prompt.Details?["expiresAt"]?.ToString()));
-
-        // Posting again while the QR is valid must not create a second checkout.
-        (status, _) = await PostPayerAsync(invoiceId, cpf);
-        Assert.Equal(HttpStatusCode.OK, status);
-        Assert.Equal(checkoutId, (await GetPixPromptAsync(invoiceId)).Details?["checkoutId"]?.ToString());
-
-        // The checkout page now shows the QR instead of the form.
-        await Tester.GoToUrl($"/i/{invoiceId}/PIX");
-        await Page.Locator(".qr-container").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
-        Assert.False(await Page.Locator("#pix-tax-number").IsVisibleAsync());
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
@@ -181,16 +272,31 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
             await SeedValidStorePixConfigAsync(isEnabled: true);
         else
             await SeedStorePixConfigWithCredentialsAsync(apiKey, webhookSecret);
-        await InjectPixPromptAsync(invoiceId, new JsonObject { ["isTestMode"] = true }, destination: null);
+        await InjectPixPromptAsync(invoiceId, new JsonObject
+        {
+            ["isTestMode"] = true,
+            ["callbackUrl"] = ExpectedCallbackUrl()
+        }, destination: null);
         return invoiceId;
     }
 
-    private async Task<(HttpStatusCode Status, JsonNode Body)> PostPayerAsync(string invoiceId, string taxNumber)
+    private string ExpectedCallbackUrl()
+        => $"https://merchant.example/depix/webhooks/deposit/{Tester.StoreId}";
+
+    private async Task<(HttpStatusCode Status, JsonNode Body)> PostPayerAsync(string invoiceId, string taxNumber, string? forwardedHost = null)
     {
         using var http = new HttpClient();
-        var response = await http.PostAsync(
-            new Uri(Server.PayTester.ServerUri, $"depix/invoices/{invoiceId}/payer"),
-            new StringContent(JsonSerializer.Serialize(new { taxNumber }), Encoding.UTF8, "application/json"));
+        using var request = new HttpRequestMessage(HttpMethod.Post,
+            new Uri(Server.PayTester.ServerUri, $"depix/invoices/{invoiceId}/payer"))
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { taxNumber }), Encoding.UTF8, "application/json")
+        };
+        if (forwardedHost is not null)
+        {
+            request.Headers.Add("X-Forwarded-Host", forwardedHost);
+            request.Headers.Add("X-Forwarded-Proto", "https");
+        }
+        var response = await http.SendAsync(request);
         var text = await response.Content.ReadAsStringAsync();
         JsonNode body;
         try { body = JsonNode.Parse(text) ?? new JsonObject(); }
@@ -272,15 +378,111 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
     private static string RandomCpf()
     {
         var digits = Enumerable.Range(0, 9).Select(_ => RandomNumberGenerator.GetInt32(10)).ToList();
+        if (digits.Distinct().Count() == 1)
+            digits[0] = (digits[0] + 1) % 10;
         digits.Add(CpfCheckDigit(digits, 10));
         digits.Add(CpfCheckDigit(digits, 11));
         return string.Concat(digits);
     }
 
-    private static int CpfCheckDigit(System.Collections.Generic.List<int> digits, int startWeight)
+    private static int CpfCheckDigit(List<int> digits, int startWeight)
     {
         var sum = digits.Select((d, i) => d * (startWeight - i)).Sum();
         var rem = sum % 11;
         return rem < 2 ? 0 : 11 - rem;
+    }
+}
+
+/// <summary>
+/// Minimal stand-in for the DePix API: answers POST /api/checkouts with a fresh checkout and
+/// records every request body. Points the plugin at itself through DEPIX_API_BASE_URL for
+/// as long as it runs.
+/// </summary>
+public sealed class StubDepixApi : IAsyncDisposable
+{
+    private const string EnvVar = "DEPIX_API_BASE_URL";
+    private readonly HttpListener _listener = new();
+    private readonly CancellationTokenSource _cts = new();
+    private readonly string? _previousBaseUrl;
+    private Task? _loop;
+    private int _count;
+
+    public List<JsonNode> Requests { get; } = new();
+
+    private StubDepixApi(int port)
+    {
+        _previousBaseUrl = Environment.GetEnvironmentVariable(EnvVar);
+        _listener.Prefixes.Add($"http://127.0.0.1:{port}/api/");
+        Environment.SetEnvironmentVariable(EnvVar, $"http://127.0.0.1:{port}/api/");
+    }
+
+    public static Task<StubDepixApi> StartAsync()
+    {
+        var stub = new StubDepixApi(FreePort());
+        stub._listener.Start();
+        stub._loop = stub.ServeAsync();
+        return Task.FromResult(stub);
+    }
+
+    private async Task ServeAsync()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            HttpListenerContext ctx;
+            try { ctx = await _listener.GetContextAsync(); }
+            catch (Exception) when (_cts.IsCancellationRequested) { return; }
+            catch (HttpListenerException) { return; }
+
+            var path = ctx.Request.Url?.AbsolutePath ?? "";
+            if (ctx.Request.HttpMethod == "POST" && path == "/api/checkouts")
+            {
+                using var reader = new System.IO.StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var body = await reader.ReadToEndAsync();
+                lock (Requests)
+                    Requests.Add(JsonNode.Parse(body) ?? new JsonObject());
+                var n = Interlocked.Increment(ref _count);
+                var expiresIn = (JsonNode.Parse(body)?["expires_in"]?.GetValue<int>()) ?? 1200;
+                await Respond(ctx, 200, JsonSerializer.Serialize(new
+                {
+                    id = $"chk_stub_{n}",
+                    payment_url = $"https://pay.example/chk_stub_{n}",
+                    pix = new { qr_code = $"000201stub-{n}" },
+                    expires_at = DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")
+                }));
+            }
+            else
+            {
+                await Respond(ctx, 404, """{"error":{"code":"not_found","message":"stub: unknown route"}}""");
+            }
+        }
+    }
+
+    private static async Task Respond(HttpListenerContext ctx, int status, string json)
+    {
+        var bytes = Encoding.UTF8.GetBytes(json);
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "application/json";
+        ctx.Response.ContentLength64 = bytes.Length;
+        await ctx.Response.OutputStream.WriteAsync(bytes);
+        ctx.Response.Close();
+    }
+
+    private static int FreePort()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        return ((IPEndPoint)probe.LocalEndpoint).Port;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Environment.SetEnvironmentVariable(EnvVar, _previousBaseUrl);
+        _cts.Cancel();
+        try { _listener.Stop(); } catch (ObjectDisposedException) { }
+        if (_loop is not null)
+        {
+            try { await _loop; } catch (Exception) { }
+        }
+        _listener.Close();
     }
 }
