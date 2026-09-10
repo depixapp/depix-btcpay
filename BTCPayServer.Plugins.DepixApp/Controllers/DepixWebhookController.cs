@@ -1,5 +1,4 @@
 #nullable enable
-using System;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -47,17 +46,20 @@ public class DepixWebhookController(
         var signatureHeader = Request.Headers["X-DePix-Signature"].ToString();
 
         if (!Utils.ValidateHmacSignature(rawBody, signatureHeader, webhookSecret))
+        {
+            // A webhook secret pasted wrong sends every real settlement here; without this
+            // line the merchant sees nothing at all, in the logs or on the Pix transactions page.
+            logger.LogWarning("DePix webhook: signature rejected for store {StoreId}", storeId);
             return Unauthorized();
+        }
 
         var payload = JsonSerializer.Deserialize<DepixWebhookPayload>(rawBody);
         if (payload?.Data.Id is null)
             return BadRequest();
 
-        _ = Task.Run(async () =>
-        {
-            try { await depixService.ProcessWebhookAsync(storeId, payload, CancellationToken.None); }
-            catch (Exception ex) { logger.LogError(ex, "Unhandled error processing store webhook for store {StoreId}", storeId); }
-        }, CancellationToken.None);
+        // The status code is the only thing the API learns about this delivery, and a 2xx
+        // ends its retries: answer only once the settlement is recorded.
+        await depixService.ProcessWebhookAsync(storeId, payload, CancellationToken.None);
         return Ok();
     }
 
@@ -75,17 +77,16 @@ public class DepixWebhookController(
         var signatureHeader = Request.Headers["X-DePix-Signature"].ToString();
 
         if (!Utils.ValidateHmacSignature(rawBody, signatureHeader, webhookSecret))
+        {
+            logger.LogWarning("DePix webhook: signature rejected on the server-level endpoint");
             return Unauthorized();
+        }
 
         var payload = JsonSerializer.Deserialize<DepixWebhookPayload>(rawBody);
         if (payload?.Data.Id is null)
             return BadRequest();
 
-        _ = Task.Run(async () =>
-        {
-            try { await depixService.ProcessWebhookAsync(payload, CancellationToken.None); }
-            catch (Exception ex) { logger.LogError(ex, "Unhandled error processing server-scoped webhook for checkout {CheckoutId}", payload.Data.Id); }
-        }, CancellationToken.None);
+        await depixService.ProcessWebhookAsync(payload, CancellationToken.None);
         return Ok();
     }
 

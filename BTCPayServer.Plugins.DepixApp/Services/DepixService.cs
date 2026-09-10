@@ -443,54 +443,45 @@ public class DepixService(
     }
 
     /// <summary>
-    /// Processes a webhook for a specific store
+    /// Processes a webhook for a specific store. Throws when the delivery could not be
+    /// applied, so the caller can ask the API to send it again; a checkout no invoice claims
+    /// returns normally, since no retry will ever find one.
     /// </summary>
     /// <param name="storeId">The store ID</param>
     /// <param name="payload">The webhook payload</param>
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task ProcessWebhookAsync(string storeId, DepixWebhookPayload payload, CancellationToken cancellationToken)
     {
-        try
+        var checkoutId = payload.Data.Id;
+        var invoiceId = await FindInvoiceByCheckoutIdAsync(checkoutId, storeId, cancellationToken);
+        if (invoiceId is null)
         {
-            var checkoutId = payload.Data.Id;
-            var invoiceId = await FindInvoiceByCheckoutIdAsync(checkoutId, storeId, cancellationToken);
-            if (invoiceId is null)
-            {
-                logger.LogWarning("DePix webhook: invoice not found for store {StoreId} and checkoutId {CheckoutId}", storeId, checkoutId);
-                return;
-            }
+            logger.LogWarning("DePix webhook: invoice not found for store {StoreId}, event {Event} and checkoutId {CheckoutId}",
+                storeId, payload.Event, checkoutId);
+            return;
+        }
 
-            await ProcessWebhookForInvoiceAsync(invoiceId, payload, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "DePix webhook processing failed for store {StoreId}", storeId);
-        }
+        await ProcessWebhookForInvoiceAsync(invoiceId, payload, cancellationToken);
     }
 
     /// <summary>
-    /// Processes a webhook (server-level or global)
+    /// Processes a webhook (server-level or global). Same failure contract as the
+    /// store-scoped overload.
     /// </summary>
     /// <param name="payload">The webhook payload</param>
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task ProcessWebhookAsync(DepixWebhookPayload payload, CancellationToken cancellationToken)
     {
-        try
+        var checkoutId = payload.Data.Id;
+        var invoiceId = await FindInvoiceByCheckoutIdAsync(checkoutId, storeId: null, cancellationToken);
+        if (invoiceId is null)
         {
-            var checkoutId = payload.Data.Id;
-            var invoiceId = await FindInvoiceByCheckoutIdAsync(checkoutId, storeId: null, cancellationToken);
-            if (invoiceId is null)
-            {
-                logger.LogWarning("DePix webhook (server): invoice not found for checkoutId {CheckoutId}", checkoutId);
-                return;
-            }
+            logger.LogWarning("DePix webhook (server): invoice not found for event {Event} and checkoutId {CheckoutId}",
+                payload.Event, checkoutId);
+            return;
+        }
 
-            await ProcessWebhookForInvoiceAsync(invoiceId, payload, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "DePix webhook (server) processing failed");
-        }
+        await ProcessWebhookForInvoiceAsync(invoiceId, payload, cancellationToken);
     }
 
     /// <summary>

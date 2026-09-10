@@ -294,14 +294,14 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         }, destination: "000201new");
 
         // The replaced checkout expiring must not touch an invoice whose current QR is live.
-        await PostWebhookAsync(new { id = oldCheckoutId, status = "expired", amount = 1000 });
+        Assert.Equal(HttpStatusCode.OK, await PostWebhookAsync(new { id = oldCheckoutId, status = "expired", amount = 1000 }));
         await Task.Delay(1500);
         Assert.Null((await GetPixPromptAsync(invoiceId)).Details?["status"]?.ToString());
         var invoiceRepo = Server.PayTester.GetService<InvoiceRepository>();
         Assert.Equal(InvoiceStatus.New, (await invoiceRepo.GetInvoice(invoiceId))!.Status);
 
         // Its payment, however, is money for this invoice.
-        await PostWebhookAsync(new { id = oldCheckoutId, status = "completed", amount = 1000 });
+        Assert.Equal(HttpStatusCode.OK, await PostWebhookAsync(new { id = oldCheckoutId, status = "completed", amount = 1000 }));
         string? pixStatus = null;
         var deadline = DateTime.UtcNow.AddSeconds(15);
         while (DateTime.UtcNow < deadline && pixStatus != "completed")
@@ -312,7 +312,7 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         Assert.Equal("completed", pixStatus);
     }
 
-    private async Task PostWebhookAsync(object data)
+    private async Task<HttpStatusCode> PostWebhookAsync(object data)
     {
         var body = JsonSerializer.Serialize(new { @event = "checkout.updated", data });
         using var http = new HttpClient();
@@ -323,7 +323,34 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         };
         request.Headers.Add("X-DePix-Signature", BuildHmacSignature(body, "whsec_fixture_secret_value"));
         var response = await http.SendAsync(request);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return response.StatusCode;
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task Webhook_ThatFailsToProcess_AsksForARetry()
+    {
+        await InitializeStoreOwnerAsync();
+        await Tester.AddDerivationScheme();
+        var invoiceId = await Tester.CreateInvoice(10m, "USD");
+        await SeedValidStorePixConfigAsync(isEnabled: true);
+
+        // checkoutAttempts is a number on the prompt; a string there makes the details blob
+        // unreadable, standing in for any failure between the lookup and the payment write.
+        var checkoutId = $"test-unreadable-{Guid.NewGuid():N}";
+        await InjectPixPromptAsync(invoiceId, new JsonObject
+        {
+            ["checkoutId"] = checkoutId,
+            ["checkoutAttempts"] = "not-a-number"
+        }, destination: null);
+
+        // Answering 200 here would tell the API the settlement was recorded and end its retries.
+        Assert.Equal(HttpStatusCode.InternalServerError,
+            await PostWebhookAsync(new { id = checkoutId, status = "completed", amount = 1000 }));
+
+        // A checkout this server never issued is not worth retrying for 17 hours.
+        Assert.Equal(HttpStatusCode.OK,
+            await PostWebhookAsync(new { id = $"test-unknown-{Guid.NewGuid():N}", status = "completed", amount = 1000 }));
     }
 
     /// <summary>
