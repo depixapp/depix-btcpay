@@ -11,7 +11,7 @@ Pix payment amounts range from **R$ 5.00 to R$ 6,000.00** per transaction.
 3. The plugin calls the DePix API to generate a Pix QR code issued in the payer's name.
 4. Customer scans the QR code and pays via Pix using any Brazilian bank app, from an account under that CPF/CNPJ. The page shows which document the QR code was issued for; a mistyped one can be replaced with **Usar outro CPF/CNPJ**.
 5. DePix sends a webhook to BTCPay confirming payment.
-6. Funds settle to your **DePix (Liquid) wallet**.
+6. Funds settle to the Liquid address configured on the **DePix App account that owns the API key** -- your own store key, or the server-level one if your store has none.
 
 ### Why the payer's CPF/CNPJ is needed
 

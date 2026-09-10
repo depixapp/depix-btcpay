@@ -57,6 +57,9 @@ public class PixSettingsTests : PlaywrightBaseTest
         await GoToPixSettingsAsync();
 
         await Page.GetByText("server-level DePix configuration", new() { Exact = false }).WaitForAsync();
+        // Whose account the money lands in is the part a tenant cannot guess from "will be used".
+        await Page.GetByText("credited to the DePix App account that owns the server-level API key",
+            new() { Exact = false }).WaitForAsync();
 
         await Page.Locator("#IsEnabled").SetCheckedAsync(true);
         await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();

@@ -146,7 +146,10 @@ else if (!Model.ConfigStatus.PixEnabled)
             <th>Checkout ID</th>
             <th class="text-end">Amount</th>
             <th>Status</th>
-            <th>Depix Address</th>
+            <th data-bs-toggle="tooltip" data-bs-placement="top"
+                title="Reserved for this invoice. Payments are credited to the Liquid address on the DePix App account that owns the API key, not to this one.">
+                Reserved Liquid address
+            </th>
         </tr>
         </thead>
         <tbody>
