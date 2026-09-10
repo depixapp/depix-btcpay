@@ -1,6 +1,10 @@
+using System.Linq;
 using System.Threading.Tasks;
+using BTCPayServer.Client;
+using BTCPayServer.Client.Models;
 using BTCPayServer.Tests;
 using Microsoft.Playwright;
+using Newtonsoft.Json.Linq;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -65,5 +69,58 @@ public class PixSettingsTests : PlaywrightBaseTest
         Assert.True(storeConfig!.IsEnabled);
         Assert.Null(storeConfig.EncryptedApiKey);
         Assert.Null(storeConfig.EncryptedWebhookSecret);
+    }
+
+    /// <summary>
+    /// One protector purpose serves the whole server, so a store's ciphertext decrypts in any
+    /// other store on it. The Greenfield write path must refuse to install it, or a manager
+    /// keeps issuing Pix against that key from a store of their own after losing access.
+    /// </summary>
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task CannotCopyAnotherStoresSecretsOverTheApi()
+    {
+        await InitializeStoreOwnerAsync();
+        await SeedValidStorePixConfigAsync();
+
+        var client = await Tester.AsTestAccount().CreateClient();
+        var sourceConfig = (await client.GetStorePaymentMethods(Tester.StoreId!, includeConfig: true))
+            .Single(method => method.PaymentMethodId == PixPaymentMethodId.ToString())
+            .Config;
+        Assert.NotNull(sourceConfig["encryptedApiKey"]);
+
+        var targetStore = await client.CreateStore(new CreateStoreRequest { Name = "clone target" });
+
+        await Assert.ThrowsAsync<GreenfieldValidationException>(() => client.UpdateStorePaymentMethod(
+            targetStore.Id, PixPaymentMethodId.ToString(), new UpdatePaymentMethodRequest { Config = sourceConfig }));
+
+        var targetConfig = await GetStorePixConfigAsync(targetStore.Id);
+        Assert.Null(targetConfig?.EncryptedApiKey);
+        Assert.Null(targetConfig?.EncryptedWebhookSecret);
+    }
+
+    /// <summary>
+    /// The same write path stays open for what it is for: a store reading its own Pix
+    /// configuration, flipping a flag and writing it back with its secrets untouched.
+    /// </summary>
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task CanStillEnablePixOverTheApi()
+    {
+        await InitializeStoreOwnerAsync();
+        await SeedValidStorePixConfigAsync();
+
+        var client = await Tester.AsTestAccount().CreateClient();
+        var config = (JObject)(await client.GetStorePaymentMethod(
+            Tester.StoreId!, PixPaymentMethodId.ToString(), includeConfig: true)).Config;
+        config["isEnabled"] = true;
+
+        await client.UpdateStorePaymentMethod(
+            Tester.StoreId!, PixPaymentMethodId.ToString(), new UpdatePaymentMethodRequest { Config = config, Enabled = true });
+
+        var storeConfig = await GetStorePixConfigAsync();
+        Assert.True(storeConfig!.IsEnabled);
+        Assert.NotNull(storeConfig.EncryptedApiKey);
+        Assert.NotNull(storeConfig.EncryptedWebhookSecret);
     }
 }

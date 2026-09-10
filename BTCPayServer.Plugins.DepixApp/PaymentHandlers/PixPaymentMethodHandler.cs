@@ -222,6 +222,36 @@ public class PixPaymentMethodHandler(
                throw new FormatException($"Invalid {nameof(PixPaymentMethodHandler)}");
     }
 
+    private const string SecretsAreSettingsPageOnly =
+        "The DePix API key and webhook secret can only be set on the store's Pix settings page (Wallets > Pix > Settings).";
+
+    /// <summary>
+    /// Guards the Greenfield write path, which stores the configuration the caller sends
+    /// verbatim. A protected secret carries no store in its purpose, so a ciphertext read from
+    /// one store decrypts in every other store of the same server: only the settings page may
+    /// set the credentials, and the pinned callback host gets the same reachability check that
+    /// page applies.
+    /// </summary>
+    public Task ValidatePaymentMethodConfig(PaymentMethodConfigValidationContext validationContext)
+    {
+        var config = (PixPaymentMethodConfig)ParsePaymentMethodConfig(validationContext.Config);
+        var previous = validationContext.PreviousConfig is null
+            ? null
+            : (PixPaymentMethodConfig)ParsePaymentMethodConfig(validationContext.PreviousConfig);
+
+        if (!string.IsNullOrEmpty(config.EncryptedApiKey) && config.EncryptedApiKey != previous?.EncryptedApiKey)
+            validationContext.ModelState.AddModelError(nameof(config.EncryptedApiKey), SecretsAreSettingsPageOnly);
+
+        if (!string.IsNullOrEmpty(config.EncryptedWebhookSecret) && config.EncryptedWebhookSecret != previous?.EncryptedWebhookSecret)
+            validationContext.ModelState.AddModelError(nameof(config.EncryptedWebhookSecret), SecretsAreSettingsPageOnly);
+
+        if (!string.IsNullOrEmpty(config.WebhookBaseUrl) && !Utils.IsPublicBaseUrl(config.WebhookBaseUrl))
+            validationContext.ModelState.AddModelError(nameof(config.WebhookBaseUrl),
+                "The webhook base URL must be a public https address the DePix API can call back.");
+
+        return Task.CompletedTask;
+    }
+
     /// <summary>
     /// Parses payment details from JSON
     /// </summary>
