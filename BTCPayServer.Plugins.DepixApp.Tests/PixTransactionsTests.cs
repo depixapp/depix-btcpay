@@ -16,8 +16,8 @@ public class PixTransactionsTests : PlaywrightBaseTest
     /// <summary>
     /// The address on each row is reserved per invoice and never receives the Pix: the money
     /// is credited to the Liquid address of the DePix App account that owns the API key. A
-    /// merchant reconciling against a column headed like a settlement destination would look
-    /// for funds that never arrive there.
+    /// merchant reconciling against a label that reads like a settlement destination would
+    /// look for funds that never arrive there.
     /// </summary>
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
@@ -31,5 +31,8 @@ public class PixTransactionsTests : PlaywrightBaseTest
 
         var header = await Page.Locator("#DepixTransactions thead th").Last.InnerTextAsync();
         Assert.Equal("Reserved Liquid address", header.Trim());
+
+        var searchPlaceholder = await Page.Locator("#Filter input[name='q']").GetAttributeAsync("placeholder");
+        Assert.Equal("InvoiceId, Checkout ID, Reserved Liquid address...", searchPlaceholder);
     }
 }
