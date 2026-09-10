@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BTCPayServer.Plugins.DepixApp.Data.Enums;
 using BTCPayServer.Plugins.DepixApp.PaymentHandlers;
 using BTCPayServer.Plugins.DepixApp.Services;
 using Xunit;
@@ -80,6 +81,39 @@ public class WebhookStatusOrderingTests
     public void Late_pending_or_expired_never_erase_a_recorded_payment(string? current, string? incoming, string? expected)
     {
         Assert.Equal(expected, DepixService.NextStatus(current, incoming));
+    }
+}
+
+/// <summary>
+/// The Pix QR is capped at 20 minutes; the invoice lasts as long as the merchant configured.
+/// A QR that runs out first must not expire the invoice, which BTCPay could never reopen.
+/// </summary>
+public class ExpiredQrVersusInvoiceLifetimeTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-01-01T12:00:00Z");
+
+    [Fact]
+    public void Expiry_of_a_qr_on_a_live_invoice_stays_on_the_prompt()
+    {
+        Assert.False(DepixService.AppliesToInvoiceState(DepixStatus.Expired, Now.AddMinutes(40), Now));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Expiry_reaches_the_invoice_once_the_invoice_is_out_of_time(int minutesLeft)
+    {
+        Assert.True(DepixService.AppliesToInvoiceState(DepixStatus.Expired, Now.AddMinutes(minutesLeft), Now));
+    }
+
+    [Theory]
+    [InlineData(DepixStatus.Cancelled)]
+    [InlineData(DepixStatus.Processing)]
+    [InlineData(DepixStatus.Approved)]
+    [InlineData(DepixStatus.Pending)]
+    public void Every_other_status_reaches_the_invoice_as_before(DepixStatus status)
+    {
+        Assert.True(DepixService.AppliesToInvoiceState(status, Now.AddMinutes(40), Now));
     }
 }
 

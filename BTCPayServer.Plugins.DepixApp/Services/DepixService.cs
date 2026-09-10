@@ -503,6 +503,16 @@ public class DepixService(
     }
 
     /// <summary>
+    /// Reports whether a status the payer has not paid may move the invoice itself. The Pix
+    /// QR lives at most 20 minutes while the invoice lives as long as the merchant configured,
+    /// so a QR can run out with time left on the invoice; expiring it then would close it for
+    /// good — BTCPay has no way back from Expired — taking the payer's next QR and every other
+    /// payment method with it.
+    /// </summary>
+    public static bool AppliesToInvoiceState(DepixStatus status, DateTimeOffset invoiceExpiration, DateTimeOffset now)
+        => status != DepixStatus.Expired || invoiceExpiration <= now;
+
+    /// <summary>
     /// The status to keep on the prompt after a webhook. Deliveries are unordered, so a
     /// retried <c>pending</c> or a late <c>expired</c> must not erase a recorded payment;
     /// a cancellation after payment (a refund) is real information and does replace it.
@@ -570,7 +580,8 @@ public class DepixService(
         {
             if (depixStatus != DepixStatus.Completed)
             {
-                await ApplyStatusAndNotifyAsync(invoiceId, depixStatus);
+                if (AppliesToInvoiceState(depixStatus, entity.ExpirationTime, DateTimeOffset.UtcNow))
+                    await ApplyStatusAndNotifyAsync(invoiceId, depixStatus);
                 return;
             }
 

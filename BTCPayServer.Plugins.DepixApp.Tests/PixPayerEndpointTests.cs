@@ -326,6 +326,24 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         return response.StatusCode;
     }
 
+    // The prompt is written before the invoice state is, so give the invoice write a moment
+    // to land too before asserting that it did not happen.
+    private async Task<string?> WaitForPromptStatusAsync(string invoiceId, string expected)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        string? status;
+        do
+        {
+            status = (await GetPixPromptAsync(invoiceId)).Details?["status"]?.ToString();
+            if (status == expected)
+                break;
+            await Task.Delay(250);
+        } while (DateTime.UtcNow < deadline);
+
+        await Task.Delay(1500);
+        return status;
+    }
+
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
     public async Task Webhook_ThatFailsToProcess_AsksForARetry()
@@ -351,6 +369,37 @@ public class PixPayerEndpointTests : PlaywrightBaseTest
         // A checkout this server never issued is not worth retrying for 17 hours.
         Assert.Equal(HttpStatusCode.OK,
             await PostWebhookAsync(new { id = $"test-unknown-{Guid.NewGuid():N}", status = "completed", amount = 1000 }));
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task Webhook_ExpiringTheCurrentQr_LeavesTheInvoiceOpenForANewOne()
+    {
+        await using var api = await StubDepixApi.StartAsync();
+        var invoiceId = await CreateInvoiceAwaitingPayerAsync();
+
+        var checkoutId = $"test-lapsed-{Guid.NewGuid():N}";
+        await InjectPixPromptAsync(invoiceId, new JsonObject
+        {
+            ["checkoutId"] = checkoutId,
+            ["pixPayload"] = "000201lapsed",
+            ["expiresAt"] = DateTimeOffset.UtcNow.AddDays(-1).ToString("O"),
+            ["checkoutAttempts"] = 1
+        }, destination: "000201lapsed");
+
+        Assert.Equal(HttpStatusCode.OK, await PostWebhookAsync(new { id = checkoutId, status = "expired" }));
+
+        Assert.Equal("expired", await WaitForPromptStatusAsync(invoiceId, "expired"));
+        var invoiceRepo = Server.PayTester.GetService<InvoiceRepository>();
+        Assert.Equal(InvoiceStatus.New, (await invoiceRepo.GetInvoice(invoiceId))!.Status);
+
+        // The QR ran out of time, the invoice did not: the payer still gets a new QR.
+        var (status, body) = await PostPayerAsync(invoiceId, "529.982.247-25");
+        Assert.True(status == HttpStatusCode.OK, $"HTTP {(int)status}: {body}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
+        var newPrompt = await GetPixPromptAsync(invoiceId);
+        Assert.True(api.Requests.Count == 1,
+            $"expected one new checkout, got {api.Requests.Count}\nPrompt: {newPrompt.Details}\nInvoice logs:\n{await InvoiceLogsAsync(invoiceId)}");
+        Assert.Equal("chk_stub_1", newPrompt.Details?["checkoutId"]?.ToString());
     }
 
     /// <summary>
