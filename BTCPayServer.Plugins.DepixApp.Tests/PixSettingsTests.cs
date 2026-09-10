@@ -46,6 +46,11 @@ public class PixSettingsTests : PlaywrightBaseTest
         await Tester.FindAlertMessage(partialText: "Pix configuration applied");
 
         Assert.True(await Page.Locator("#IsEnabled").IsCheckedAsync());
+
+        // The secret fields render empty, so an untouched save must read as "unchanged".
+        var storeConfig = await GetStorePixConfigAsync();
+        Assert.NotNull(storeConfig!.EncryptedApiKey);
+        Assert.NotNull(storeConfig.EncryptedWebhookSecret);
     }
 
     [Fact(Timeout = TestUtils.TestTimeout)]
@@ -72,6 +77,31 @@ public class PixSettingsTests : PlaywrightBaseTest
         Assert.True(storeConfig!.IsEnabled);
         Assert.Null(storeConfig.EncryptedApiKey);
         Assert.Null(storeConfig.EncryptedWebhookSecret);
+    }
+
+    /// <summary>
+    /// A named text input is kept in the browser's form-autofill history and offered back on
+    /// later focus, so the plaintext key and secret survive logout and rotation on any shared
+    /// machine - values BTCPay itself never shows again. The masked value belongs in the help
+    /// text, not in a field a password manager would offer to save.
+    /// </summary>
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task SecretFieldsAreNotRememberedByTheBrowser()
+    {
+        await InitializeStoreOwnerAsync();
+        await SeedValidStorePixConfigAsync();
+        await GoToPixSettingsAsync();
+
+        foreach (var field in new[] { "#ApiKey", "#WebhookSecret" })
+        {
+            var input = Page.Locator(field);
+            Assert.Equal("password", await input.GetAttributeAsync("type"));
+            Assert.Equal("new-password", await input.GetAttributeAsync("autocomplete"));
+            Assert.Empty(await input.InputValueAsync());
+        }
+
+        await Page.GetByText("Current: ", new() { Exact = false }).First.WaitForAsync();
     }
 
     /// <summary>

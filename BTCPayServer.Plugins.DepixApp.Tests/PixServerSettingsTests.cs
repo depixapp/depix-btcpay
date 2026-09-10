@@ -46,4 +46,27 @@ public class PixServerSettingsTests : PlaywrightBaseTest
         await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
         await Tester.FindAlertMessage(partialText: "DePix server configuration applied");
     }
+
+    /// <summary>
+    /// Same reason as the store page: a named text input keeps the admin's plaintext key and
+    /// secret in the browser's form-autofill history, on a machine other admins use.
+    /// </summary>
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task SecretFieldsAreNotRememberedByTheBrowser()
+    {
+        await InitializeAdminAsync();
+        await SeedValidServerPixConfigAsync();
+        await GoToPixServerSettingsAsync();
+
+        foreach (var field in new[] { "#ApiKey", "#WebhookSecret" })
+        {
+            var input = Page.Locator(field);
+            Assert.Equal("password", await input.GetAttributeAsync("type"));
+            Assert.Equal("new-password", await input.GetAttributeAsync("autocomplete"));
+            Assert.Empty(await input.InputValueAsync());
+        }
+
+        await Page.GetByText("Current: ", new() { Exact = false }).First.WaitForAsync();
+    }
 }

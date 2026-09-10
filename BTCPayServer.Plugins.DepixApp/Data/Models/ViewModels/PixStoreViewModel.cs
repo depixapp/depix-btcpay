@@ -14,6 +14,8 @@ public class PixStoreViewModel
     public bool PublicUrlMissing { get; set; }
     public string? RequestBaseUrl { get; set; }
     public bool RequestIsPublic { get; set; }
+    /// <summary>Last four characters of the stored API key; the input itself is never pre-filled.</summary>
+    public string? ApiKeyDisplay { get; set; }
     public string? WebhookSecretDisplay { get; set; }
     public bool IsStoreCfgValid { get; set; }
     public bool IsServerCfgValid { get; set; }

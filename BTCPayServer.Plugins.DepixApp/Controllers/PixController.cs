@@ -89,7 +89,8 @@ public class PixController(
         var model = new PixStoreViewModel
         {
             IsEnabled = cfg is { IsEnabled: true },
-            ApiKey = maskedApiKey,
+            ApiKey = "",
+            ApiKeyDisplay = maskedApiKey,
             WebhookSecret = "",
             WebhookUrl = webhookUrl,
             WebhookUrlFromRequest = pinnedWebhookUrl is not null && pinnedWebhookUrl != requestWebhookUrl ? requestWebhookUrl : null,

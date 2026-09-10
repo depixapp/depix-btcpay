@@ -66,7 +66,8 @@ public class PixServerSettingsController(
 
         var model = new PixServerSettingsViewModel
         {
-            ApiKey = maskedApiKey,
+            ApiKey = "",
+            ApiKeyDisplay = maskedApiKey,
             WebhookSecret = "",
             WebhookUrl = webhookUrl,
             WebhookUrlFromRequest = pinnedWebhookUrl is not null && pinnedWebhookUrl != requestWebhookUrl ? requestWebhookUrl : null,

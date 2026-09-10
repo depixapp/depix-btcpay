@@ -34,8 +34,15 @@
 
             <div class="form-group my-4">
                 <label asp-for="ApiKey">DePix API Key (server)</label>
-                <input asp-for="ApiKey" type="text" class="form-control" placeholder="sk_live_..." />
+                <input asp-for="ApiKey" type="password" autocomplete="new-password" class="form-control" placeholder="sk_live_..." />
                 <span asp-validation-for="ApiKey" class="text-danger"></span>
+
+                @if (!string.IsNullOrEmpty(Model.ApiKeyDisplay))
+                {
+                    <small class="form-text text-muted">
+                        Current: @Model.ApiKeyDisplay — paste a new value to replace it.
+                    </small>
+                }
 
                 <small class="form-text text-muted">
                     Stored encrypted. This configuration is used by stores that do not have their own store configuration (API key + webhook secret).
@@ -44,7 +51,7 @@
 
             <div class="form-group my-4">
                 <label asp-for="WebhookSecret">Webhook Secret (server)</label>
-                <input asp-for="WebhookSecret" type="text" class="form-control" placeholder="whsec_..." />
+                <input asp-for="WebhookSecret" type="password" autocomplete="new-password" class="form-control" placeholder="whsec_..." />
                 <span asp-validation-for="WebhookSecret" class="text-danger"></span>
 
                 @if (!string.IsNullOrEmpty(Model.WebhookSecretDisplay) && Model.WebhookSecretDisplay != "<not configured>")
