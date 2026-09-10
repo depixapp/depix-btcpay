@@ -41,10 +41,17 @@ Open **Wallets > Pix > Settings** once **through your public HTTPS address** (or
 
 ## Installation
 
-1. Go to [**GitHub Releases**](https://github.com/depixapp/depix-btcpay/releases) and download the latest `.btcpay` file.
-2. In BTCPay Server: go to **Server Settings > Plugins > Upload Plugin**.
-3. Select the downloaded `.btcpay` file and confirm.
-4. Restart BTCPay Server when prompted.
+1. Go to [**GitHub Releases**](https://github.com/depixapp/depix-btcpay/releases) and download the latest `.btcpay` file together with the `SHA256SUMS` file published in the same release.
+2. Check the download before installing it -- a plugin runs inside your BTCPay Server, with the same access to it that the server itself has:
+
+   ```bash
+   sha256sum -c SHA256SUMS       # macOS: shasum -a 256 -c SHA256SUMS
+   ```
+
+   If it does not print `OK`, do not install the file.
+3. In BTCPay Server: go to **Server Settings > Plugins > Upload Plugin**.
+4. Select the downloaded `.btcpay` file and confirm.
+5. Restart BTCPay Server when prompted.
 
 After installation the DePix (Liquid) asset is automatically registered for your store.
 
