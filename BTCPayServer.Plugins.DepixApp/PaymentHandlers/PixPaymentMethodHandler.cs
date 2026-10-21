@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using BTCPayServer.Plugins.DepixApp.Errors;
 using BTCPayServer.Plugins.DepixApp.Services;
 using BTCPayServer.Services.Invoices;
 using Microsoft.AspNetCore.Http;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using JsonSerializer = Newtonsoft.Json.JsonSerializer;
 
@@ -293,10 +295,51 @@ public class DePixPaymentMethodDetails
     public int CheckoutAttempts { get; set; }
     public string? PaymentUrl { get; set; }
     public string? PixPayload { get; set; }
-    public string? ExpiresAt { get; set; }
+    [JsonConverter(typeof(UtcInstantJsonConverter))]
+    public DateTimeOffset? ExpiresAt { get; set; }
     public string? DepixAddress { get; set; }
     public string? Status { get; set; }
     public decimal? Amount { get; set; }
     public string? BlockchainTxId { get; set; }
     public bool IsTestMode { get; set; }
+}
+
+/// <summary>
+/// Stores an instant as ISO-8601 UTC ("2026-09-07T12:10:00.000Z") and reads it back in
+/// whichever shape BTCPay's invoice blob returns it: the string, the date its reader parses
+/// that string into (in the server's local time when the string carries a numeric offset), or
+/// the Unix seconds its writer turns that date into when the invoice is saved again. A string
+/// without a zone designator is UTC, the DePix API's convention for naive timestamps.
+/// </summary>
+public sealed class UtcInstantJsonConverter : JsonConverter<DateTimeOffset?>
+{
+    public static string Format(DateTimeOffset instant)
+        => instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+    public static DateTimeOffset? Parse(string? text)
+        => DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant)
+            ? instant
+            : null;
+
+    public static DateTimeOffset? Read(JToken? token) => token switch
+    {
+        JValue { Value: DateTimeOffset instant } => instant,
+        JValue { Value: DateTime { Kind: DateTimeKind.Unspecified } naive } => new DateTimeOffset(naive, TimeSpan.Zero),
+        JValue { Value: DateTime date } => new DateTimeOffset(date.ToUniversalTime()),
+        JValue { Type: JTokenType.Integer } unixSeconds => DateTimeOffset.FromUnixTimeSeconds(unixSeconds.Value<long>()),
+        JValue { Value: string text } => Parse(text),
+        _ => null
+    };
+
+    public override void WriteJson(JsonWriter writer, DateTimeOffset? value, JsonSerializer serializer)
+    {
+        if (value is { } instant)
+            writer.WriteValue(Format(instant));
+        else
+            writer.WriteNull();
+    }
+
+    public override DateTimeOffset? ReadJson(JsonReader reader, Type objectType, DateTimeOffset? existingValue,
+        bool hasExistingValue, JsonSerializer serializer)
+        => Read(JToken.Load(reader));
 }

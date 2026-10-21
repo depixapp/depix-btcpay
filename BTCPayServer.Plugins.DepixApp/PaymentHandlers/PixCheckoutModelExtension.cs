@@ -34,7 +34,8 @@ public class PixCheckoutModelExtension : ICheckoutModelExtension
             // refresh itself the moment the QR expires.
             context.Model.AdditionalData["pixPayerMasked"] = JToken.FromObject(details?["payerTaxNumberMasked"]?.ToString() ?? "");
             if (!PixActivationService.IsPaid(details?["status"]?.ToString()))
-                context.Model.AdditionalData["pixExpiresAt"] = JToken.FromObject(details?["expiresAt"]?.ToString() ?? "");
+                context.Model.AdditionalData["pixExpiresAt"] = JToken.FromObject(
+                    UtcInstantJsonConverter.Read(details?["expiresAt"]) is { } expiresAt ? UtcInstantJsonConverter.Format(expiresAt) : "");
         }
 
         var isTestMode = details?["isTestMode"]?.Value<bool>() == true;
@@ -54,7 +55,7 @@ public class PixCheckoutModelExtension : ICheckoutModelExtension
         var payload = details?["pixPayload"]?.ToString() ?? details?["copyPaste"]?.ToString();
         if (string.IsNullOrEmpty(payload))
             return null;
-        var expiresAt = details?["expiresAt"]?.ToString();
+        var expiresAt = UtcInstantJsonConverter.Read(details?["expiresAt"]);
         var status = details?["status"]?.ToString();
         return PixActivationService.IsLive(status, expiresAt, now) ? payload : null;
     }

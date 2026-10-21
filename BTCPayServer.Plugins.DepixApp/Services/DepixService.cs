@@ -366,7 +366,7 @@ public class DepixService(
         details.CheckoutId = checkout.Id;
         details.PaymentUrl = checkout.PaymentUrl;
         details.PixPayload = checkout.PixPayload;
-        details.ExpiresAt = checkout.ExpiresAt;
+        details.ExpiresAt = UtcInstantJsonConverter.Parse(checkout.ExpiresAt);
     }
 
     /// <summary>

@@ -71,13 +71,11 @@ public class PixActivationService(
     /// The rule behind <see cref="HasLiveCheckout"/> on the raw prompt fields, shared with
     /// the checkout page so an expired QR gives way to the document form again.
     /// </summary>
-    public static bool IsLive(string? status, string? expiresAt, DateTimeOffset now)
+    public static bool IsLive(string? status, DateTimeOffset? expiresAt, DateTimeOffset now)
     {
         if (IsPaid(status))
             return true;
-        if (!DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var expiry))
-            return true;
-        return expiry > now;
+        return expiresAt is not { } expiry || expiry > now;
     }
 
     /// <summary>Reports whether the webhook already told us the payer paid this checkout.</summary>

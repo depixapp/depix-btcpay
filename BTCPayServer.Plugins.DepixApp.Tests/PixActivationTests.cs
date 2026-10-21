@@ -152,7 +152,7 @@ public class PixActivationTests
         var details = new DePixPaymentMethodDetails
         {
             CheckoutId = "chk_1",
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10).ToString("O")
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
         };
 
         Assert.True(PixActivationService.HasLiveCheckout(details, DateTimeOffset.UtcNow));
@@ -164,7 +164,7 @@ public class PixActivationTests
         var details = new DePixPaymentMethodDetails
         {
             CheckoutId = "chk_1",
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1).ToString("O")
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1)
         };
 
         Assert.False(PixActivationService.HasLiveCheckout(details, DateTimeOffset.UtcNow));
@@ -200,14 +200,14 @@ public class PixActivationTests
     [Fact]
     public void Replaced_checkout_id_is_remembered_for_webhook_matching()
     {
-        var details = new DePixPaymentMethodDetails { CheckoutId = "chk_old", PixPayload = "old", ExpiresAt = "2020-01-01T00:00:00.000Z" };
+        var details = new DePixPaymentMethodDetails { CheckoutId = "chk_old", PixPayload = "old", ExpiresAt = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero) };
         var checkout = new DepixCheckoutResponse("chk_new", "https://pay/chk_new", "000201new", "2030-01-01T00:00:00.000Z");
 
         DepixService.ApplyCheckout(details, checkout);
 
         Assert.Equal("chk_new", details.CheckoutId);
         Assert.Equal("000201new", details.PixPayload);
-        Assert.Equal("2030-01-01T00:00:00.000Z", details.ExpiresAt);
+        Assert.Equal(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero), details.ExpiresAt);
         Assert.Equal(new List<string> { "chk_old" }, details.PreviousCheckoutIds);
     }
 }
@@ -270,7 +270,7 @@ public class PixCheckoutPageStateTests
         {
             CheckoutId = "chk_1",
             Status = "processing",
-            ExpiresAt = "2026-09-07T11:59:00.000Z"
+            ExpiresAt = Now.AddMinutes(-1)
         };
 
         Assert.True(PixActivationService.HasLiveCheckout(details, Now));
