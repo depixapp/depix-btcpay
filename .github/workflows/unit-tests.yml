@@ -1,0 +1,45 @@
+name: Unit Tests
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore BTCPayServer.Plugins.DepixApp.Tests/BTCPayServer.Plugins.DepixApp.Tests.csproj /p:RazorCompileOnBuild=true
+
+      - name: Build BTCPay test host
+        run: dotnet build submodules/btcpayserver/BTCPayServer.Tests/BTCPayServer.Tests.csproj -c Debug --no-restore /p:RazorCompileOnBuild=true -maxcpucount:1
+
+      - name: Build DePix plugin
+        run: dotnet build BTCPayServer.Plugins.DepixApp/BTCPayServer.Plugins.DepixApp.csproj -c Debug --no-restore /p:RazorCompileOnBuild=true -maxcpucount:1
+
+      - name: Build DePix tests
+        run: dotnet build BTCPayServer.Plugins.DepixApp.Tests/BTCPayServer.Plugins.DepixApp.Tests.csproj -c Debug --no-restore --no-dependencies -maxcpucount:1
+
+      - name: Run unit tests
+        run: dotnet test BTCPayServer.Plugins.DepixApp.Tests/BTCPayServer.Plugins.DepixApp.Tests.csproj -c Debug --no-build --filter "Category!=PlaywrightUITest"

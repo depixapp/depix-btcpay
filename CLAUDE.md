@@ -25,7 +25,7 @@ All new code must be written in English — variable names, function names, comm
 - **Blockchain**: Liquid Network (Elements sidechain) for DePix asset settlement
 - **External API**: DePix API at `https://depix-backend.vercel.app/api/` (override with the `DEPIX_API_BASE_URL` environment variable — staging, or the stub the Playwright tests start)
 - **Tests**: Playwright UI tests (xUnit + Microsoft.Playwright)
-- **CI**: GitHub Actions — builds + runs Playwright tests on push/PR to master
+- **CI**: GitHub Actions on push/PR to master — `playwright.yml` runs the Playwright tests, `unit-tests.yml` every other test
 - **BTCPay dependency**: >= 2.3.7
 
 ### DePix API integration
@@ -125,9 +125,10 @@ Tests use reflection to access the plugin assembly loaded at runtime by BTCPay S
 dotnet build                                                    # Build everything
 dotnet build BTCPayServer.Plugins.DepixApp/                       # Build plugin only
 dotnet test BTCPayServer.Plugins.DepixApp.Tests/ --filter "Category=PlaywrightUITest"  # Run Playwright tests
+dotnet test BTCPayServer.Plugins.DepixApp.Tests/ --filter "Category!=PlaywrightUITest"  # Run unit tests (as CI does; no Docker)
 ```
 
-Note: `dotnet` is installed user-local at `~/.dotnet` (via the official `dotnet-install.sh`, no sudo) — export `PATH=$HOME/.dotnet:$PATH`. Pure unit tests run with `dotnet test --filter "FullyQualifiedName~TaxNumber|FullyQualifiedName~PixActivationTests|FullyQualifiedName~PixCheckoutPageStateTests"`. The Playwright tests need `docker compose -f submodules/btcpayserver/BTCPayServer.Tests/docker-compose.yml up -d postgres nbxplorer` (the full `dev` service also pulls lightning nodes, tor and sshd, which these tests do not use).
+Note: `dotnet` is installed user-local at `~/.dotnet` (via the official `dotnet-install.sh`, no sudo) — export `PATH=$HOME/.dotnet:$PATH`. The Playwright tests need `docker compose -f submodules/btcpayserver/BTCPayServer.Tests/docker-compose.yml up -d postgres nbxplorer` (the full `dev` service also pulls lightning nodes, tor and sshd, which these tests do not use).
 
 ## Releasing a new version
 
@@ -207,7 +208,7 @@ Plugins submitted to `github.com/btcpayserver/btcpayserver-plugins` are distribu
 - Push command: `git push git@github-personal:depixapp/depix-btcpay.git <branch>:<target>`
 - Main branch: `master`
 - Branch naming: `feat/*` for features
-- CI: GitHub Actions runs Playwright UI tests on push to `master` and on PRs to `master`
+- CI: GitHub Actions runs the Playwright UI tests and the unit tests on push to `master` and on PRs to `master`
 - **This is a fork of `thgO-O/btcpayserver-plugin-depix`. NEVER open PRs or push to the upstream repo. All work stays on `depixapp/depix-btcpay` only.**
 
 ### Push examples
